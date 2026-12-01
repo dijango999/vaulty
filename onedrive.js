@@ -237,7 +237,7 @@ function mergeVaults(local, remote) {
   for (const p of local.people || []) peopleById.set(p.id, { ...peopleById.get(p.id), ...p });
   const remById = new Map((remote.reminders || []).map((r) => [r.id, r]));
   for (const r of local.reminders || []) { const o = remById.get(r.id); if (!o || (r.updated || '') > (o.updated || '')) remById.set(r.id, r); }
-  return { ...remote, ...local, people: [...peopleById.values()], reminders: [...remById.values()], deleted: [...deleted], docs: [...byId.values()].filter((d) => !deleted.has(d.id)) };
+  return { ...remote, ...local, passwords: [...new Set([...(remote.passwords || []), ...(local.passwords || [])])], people: [...peopleById.values()], reminders: [...remById.values()], deleted: [...deleted], docs: [...byId.values()].filter((d) => !deleted.has(d.id)) };
 }
 
 /** Save the index with optimistic concurrency (two phones can edit at once). */
@@ -294,6 +294,35 @@ export async function scanSource(folderPath, onProgress) {
   return files;
 }
 
+/** Ask OneDrive to copy a file on its servers (returns immediately). false if OneDrive refused. */
+export async function requestCopy(src, destFolderRel, destName) {
+  const r = await R();
+  const folderId = await ensureFolder(destFolderRel);
+  const resp = await gfetch(`/drives/${src.driveId}/items/${src.id}/copy?@microsoft.graph.conflictBehavior=rename`, {
+    method: 'POST', raw: true, json: { parentReference: { driveId: r.driveId, id: folderId }, name: destName },
+  });
+  return resp.status === 202 ? folderId : false;
+}
+/** Files currently in a vault folder (by folder id). */
+export async function folderFiles(folderId) {
+  const r = await R(); const out = []; let u = `/drives/${r.driveId}/items/${folderId}/children?$top=200&$select=id,name,size,file`;
+  while (u) { const j = await gfetch(u); out.push(...j.value.filter((x) => x.file)); u = j['@odata.nextLink']; }
+  return out;
+}
+/** Download-and-upload fallback (uses the phone's connection). */
+export async function copyViaPhone(src, destFolderRel, destName) {
+  const meta = await gfetch(`/drives/${src.driveId}/items/${src.id}?$select=id,@microsoft.graph.downloadUrl`);
+  const blob = await (await fetch(meta['@microsoft.graph.downloadUrl'])).blob();
+  return upload(`${destFolderRel}/${destName}`, blob, { conflict: 'rename' });
+}
+/** Read just the start and end of a vault file (to spot password-protected PDFs without downloading it all). */
+export async function headTail(itemId, size) {
+  const u = await downloadUrl(itemId);
+  const part = async (a, b) => { const r = await fetch(u, { headers: { Range: `bytes=${a}-${b}` } }); return new Uint8Array(await r.arrayBuffer()); };
+  if (!size || size <= 200000) return [await (await fetch(u)).arrayBuffer().then((b) => new Uint8Array(b))];
+  return [await part(0, 65535), await part(Math.max(0, size - 131072), size - 1)];
+}
+
 /**
  * Copy one source file into the vault folder. Never touches the source.
  * Tries a server-side copy first (fast, no data through the phone), falls back to download+upload.
@@ -316,6 +345,17 @@ export async function copyIntoVault(src, destFolderRel, destName) {
     const blob = await (await fetch(meta['@microsoft.graph.downloadUrl'])).blob();
     return upload(`${destFolderRel}/${destName}`, blob, { conflict: 'rename' });
   }
+}
+
+/** Thumbnail of a file in YOUR OneDrive (used while sorting before import). Read only. */
+export async function sourceThumb(src) {
+  try { const j = await gfetch(`/drives/${src.driveId}/items/${src.id}/thumbnails?select=medium`); return j.value?.[0]?.medium?.url || null; } catch { return null; }
+}
+/** Move a vault copy into another vault folder (e.g. after you re-sort it). */
+export async function moveInVault(itemId, folderRel) {
+  const folderId = await ensureFolder(folderRel);
+  const r = await R();
+  return gfetch(`/drives/${r.driveId}/items/${itemId}?@microsoft.graph.conflictBehavior=rename`, { method: 'PATCH', json: { parentReference: { id: folderId } } });
 }
 
 export async function createShareLink(itemId, type = 'view') {

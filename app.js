@@ -4,7 +4,7 @@ import { LS } from './onedrive.js';
 import * as AI from './ai.js';
 import * as PH from './photo.js';
 import { openScanner } from './scanner.js';
-import { FORMATS, convertForShare, canConvert, toPages } from './convert.js';
+import { FORMATS, convertForShare, canConvert, toPages, isEncryptedPdf, tryPdfPassword, pdfCanvases } from './convert.js';
 import { pagesToPdf } from './scanner.js';
 import { CATEGORIES, CAT, TYPES, classify, findDuplicates, markLatest, statusOf, daysLeft, SYNONYMS, RELATION_WORDS, normalize, niceTitle, numberSeries, propertyOf } from './classify.js';
 
@@ -110,7 +110,7 @@ async function shareDoc(d) {
   const convertible = /\.(pdf|jpe?g|png|heic|heif|webp|gif)$/i.test(d.name);
   const last = LS.get('shareFmt', 'original');
   const s = sheet(`<b style="font-size:19px">Share ${esc(d.title)}</b><p class="small muted" style="margin:4px 0 10px">Choose the format you need</p>
-    <div class="addgrid" style="grid-template-columns:repeat(${convertible ? 3 : 1},1fr)">${(convertible ? FORMATS : FORMATS.slice(0, 1)).map((f) => `<button class="addopt ${f.id === last ? 'on' : ''}" data-f="${f.id}" style="${f.id === last ? 'box-shadow:0 0 0 3px var(--pri)' : ''}"><i>${f.icon}</i>${f.label}<small>${f.id === 'original' ? ext.slice(1).toUpperCase() : f.hint || ''}</small></button>`).join('')}</div>
+    <div class="addgrid" style="grid-template-columns:repeat(${convertible ? 3 : 1},1fr)">${(convertible ? FORMATS : FORMATS.slice(0, 1)).map((f) => `<button class="addopt ${f.id === last ? 'on' : ''}" data-f="${f.id}" style="${f.id === last ? 'box-shadow:0 0 0 3px var(--pri)' : ''}"><i>${f.icon}</i>${f.label}<small>${f.id === 'original' ? ext.slice(1).toUpperCase() + (d.locked ? ' · 🔒 locked' : '') : f.id === 'pdf' && d.locked ? '🔓 no password' : f.hint || ''}</small></button>`).join('')}</div>
     <div id="sh_out"></div>`);
   const out = s.querySelector('#sh_out');
   const prepare = async (fmt) => {
@@ -119,7 +119,8 @@ async function shareDoc(d) {
     out.innerHTML = '<p class="small muted"><span class="spin"></span> Preparing…</p>';
     try {
       const blob = await OD.getBlob(d.itemId);
-      const files = await convertForShare(blob, safeName(d.title) + ext, fmt, (m) => (out.innerHTML = `<p class="small muted"><span class="spin"></span> ${esc(m)}</p>`));
+      if (d.locked && !d.pdfPassword && fmt !== 'original') throw new Error('This PDF is locked. Open it and tap “Enter password” first, or share the Original.');
+      const files = await convertForShare(blob, safeName(d.title) + ext, fmt, (m) => (out.innerHTML = `<p class="small muted"><span class="spin"></span> ${esc(m)}</p>`), d.pdfPassword);
       const kb = files.reduce((n, f) => n + f.size, 0) / 1024;
       out.innerHTML = `<div class="list" style="margin-bottom:10px">${files.slice(0, 4).map((f) => `<div class="doc"><div class="thumb">${/pdf/.test(f.type) ? '📕' : '🖼️'}</div><div class="grow"><div class="t">${esc(f.name)}</div><div class="s">${f.size > 1048576 ? (f.size / 1048576).toFixed(1) + ' MB' : Math.round(f.size / 1024) + ' KB'}</div></div></div>`).join('')}${files.length > 4 ? `<p class="small muted">+ ${files.length - 4} more pages</p>` : ''}</div>
         <div class="btns"><button class="btn grow" id="sh_go">⤴︎ Share${files.length > 1 ? ' ' + files.length + ' files' : ''}</button><button class="btn ghost" id="sh_dl">⬇︎ Save</button></div>`;
@@ -140,6 +141,161 @@ function downloadFile(f) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
 }
 
+
+
+// ---------------------------------------------------------------- PASSWORD-PROTECTED PDFs
+// Passwords you enter are remembered in your private vault (OneDrive › Apps › Vaulty › vault.json, next to the
+// documents themselves) so the app never asks again. They are shown only after your app PIN (if set).
+function requirePin() {
+  return new Promise((resolve) => {
+    const h = LS.get('pin'); if (!h) return resolve(true);
+    const el = pinPad('Enter PIN to see password', async (v) => { const ok = (await hash(v)) === h; if (ok) resolve(true); return ok; });
+    const x = document.createElement('button'); x.textContent = 'Cancel'; x.className = 'btn light'; x.onclick = () => { el.remove(); resolve(false); }; el.appendChild(x);
+  });
+}
+async function detectLock(d, blob) {
+  if (!isPdf(d.name)) return false;
+  try {
+    if (blob) d.locked = await isEncryptedPdf(blob);
+    else { const parts = await OD.headTail(d.itemId, d.size); d.locked = parts.some((p) => /\/Encrypt\s/.test(new TextDecoder('latin1').decode(p))); }
+  } catch { /* ignore */ }
+  return d.locked;
+}
+/** Try every password you've saved before on this document. */
+async function autoUnlock(d) {
+  if (!d.locked || d.pdfPassword) return !!d.pdfPassword;
+  const blob = await OD.getBlob(d.itemId);
+  for (const p of vault.passwords || []) { if (await tryPdfPassword(blob, p).catch(() => false)) { d.pdfPassword = p; d.updated = new Date().toISOString(); return true; } }
+  return false;
+}
+function rememberPassword(p) { vault.passwords ||= []; if (!vault.passwords.includes(p)) vault.passwords.push(p); }
+
+/** Sheet listing locked documents with a password box each. */
+async function unlockSheet(docs) {
+  docs = docs.filter((d) => d.locked && !d.pdfPassword);
+  if (!docs.length) return toast('No locked documents need a password 🔓');
+  const s = sheet(`<b style="font-size:19px">🔒 ${docs.length} password-protected PDF${docs.length > 1 ? 's' : ''}</b>
+    <p class="small muted">Enter a password once – Vaulty remembers it and also tries it on the other locked files. Tip: e-Aadhaar passwords are usually the first 4 letters of the name in CAPITALS + birth year (e.g. ABCD1990).</p>
+    <div class="list" id="ul">${docs.map((d) => `<div class="card" data-u="${esc(d.id)}"><b class="small">${esc(d.title)}</b><div class="row" style="margin-top:8px"><input type="password" class="grow" placeholder="Password" autocomplete="off" style="border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px;font-size:16px;min-width:0"><button class="btn ghost">Unlock</button></div><div class="tiny muted" data-st></div></div>`).join('')}</div>
+    <div style="height:10px"></div><button class="btn light block" id="ul_skip">Later</button>`);
+  s.querySelector('#ul_skip').onclick = () => s.close();
+  s.querySelectorAll('[data-u]').forEach((card) => {
+    const d = vault.docs.find((x) => x.id === card.dataset.u);
+    const inp = card.querySelector('input'), btn = card.querySelector('button'), st = card.querySelector('[data-st]');
+    const go = async () => {
+      const p = inp.value; if (!p) return;
+      btn.disabled = true; st.textContent = 'Checking…';
+      try {
+        if (await tryPdfPassword(await OD.getBlob(d.itemId), p)) {
+          d.pdfPassword = p; rememberPassword(p); d.updated = new Date().toISOString();
+          card.innerHTML = `<b class="small">${esc(d.title)}</b><div class="small" style="color:var(--pri)">🔓 Unlocked – remembered</div>`;
+          // try this password on the rest
+          for (const other of docs) {
+            if (other.pdfPassword) continue;
+            if (await tryPdfPassword(await OD.getBlob(other.itemId), p).catch(() => false)) {
+              other.pdfPassword = p; other.updated = new Date().toISOString();
+              const oc = s.querySelector(`[data-u="${CSS.escape(other.id)}"]`); if (oc) oc.innerHTML = `<b class="small">${esc(other.title)}</b><div class="small" style="color:var(--pri)">🔓 Unlocked with the same password</div>`;
+            }
+          }
+          await save('Password saved 🔑');
+        } else { st.textContent = 'Wrong password – try again'; btn.disabled = false; }
+      } catch (e) { st.textContent = e.message; btn.disabled = false; }
+    };
+    btn.onclick = go; inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  });
+}
+
+/** Scan the vault for locked PDFs (for documents imported before this feature, or added later). */
+async function findLockedPdfs() {
+  const pdfs = vault.docs.filter((d) => isPdf(d.name) && d.locked === undefined);
+  const s = sheet(`<b style="font-size:19px">Checking PDFs for passwords…</b><div class="progress" style="margin:14px 0"><i id="lk_b" style="width:0"></i></div><p class="small muted" id="lk_t"></p>`);
+  let n = 0;
+  const queue = [...pdfs];
+  const worker = async () => { while (queue.length) { const d = queue.shift(); await detectLock(d); if (d.locked) await autoUnlock(d).catch(() => {}); n++; s.querySelector('#lk_b').style.width = Math.round(n / pdfs.length * 100) + '%'; s.querySelector('#lk_t').textContent = `${n} / ${pdfs.length}`; } };
+  await Promise.all([worker(), worker(), worker()]);
+  await save(); s.close();
+  unlockSheet(vault.docs.filter((d) => d.locked));
+}
+
+
+// ---------------------------------------------------------------- SORTING HELP (confusing documents)
+const CAT_TYPE = { identity: 'other', visa: 'visa', driving: 'driving_license', vehicle: 'vehicle_doc', property: 'property_doc', insurance: 'insurance', medical: 'medical', education: 'education', work: 'work', family: 'other', travel: 'travel', finance: 'receipt', forms: 'application', purchases: 'purchase', photos: 'photo', other: 'other' };
+const typeForCategory = (type, cat) => (TYPES[type]?.cat === cat ? type : CAT_TYPE[cat] || 'other');
+const PERSONAL_CATS = new Set(['identity', 'visa', 'driving', 'education', 'medical', 'work', 'family', 'photos']);
+const isUnsure = (c) => c.type === 'other' || c.type === 'note' || (!c.personId && PERSONAL_CATS.has(c.category)) || (c.typeFromFolder && ['passport', 'emirates_id', 'visa', 'aadhaar', 'pan', 'driving_license', 'birth_certificate'].includes(c.type));
+
+/**
+ * rows: [{ id, title, sub, thumb: () => Promise<url>, personId, category, skip }]
+ * Lets you set person + category (or skip) for each; calls onDone(rows) when finished.
+ */
+function sortHelper(rows, { title, canSkip, onDone }) {
+  let page = 0; const PER = 15;
+  const s = sheet('<div id="sh_body"></div>');
+  const body = s.querySelector('#sh_body');
+  const draw = () => {
+    const slice = rows.slice(page * PER, page * PER + PER);
+    body.innerHTML = `<b style="font-size:19px">${esc(title)}</b><p class="small muted">${rows.length} files · page ${page + 1} of ${Math.ceil(rows.length / PER)}. Pick who it belongs to and where it goes.</p>
+      <div class="list">${slice.map((r) => `<div class="card" data-r="${esc(r.id)}" style="${r.skip ? 'opacity:.45' : ''}">
+        <div class="row"><div class="thumb" data-th="${esc(r.id)}">📄</div><div class="grow"><b class="small" style="word-break:break-word">${esc(r.title)}</b><div class="tiny muted" style="word-break:break-all">${esc(r.sub)}</div></div></div>
+        <div class="row" style="margin-top:8px;gap:6px">
+          <select data-k="personId" style="flex:1;min-width:0;padding:9px;border-radius:11px;border:1px solid var(--line);background:var(--card)"><option value="">🏠 Household</option>${vault.people.map((p) => `<option value="${esc(p.id)}" ${p.id === r.personId ? 'selected' : ''}>${esc(p.name.split(' (')[0])}</option>`).join('')}</select>
+          <select data-k="category" style="flex:1;min-width:0;padding:9px;border-radius:11px;border:1px solid var(--line);background:var(--card)">${CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === r.category ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}</select>
+          ${canSkip ? `<button class="chip ${r.skip ? 'on' : ''}" data-skip>${r.skip ? 'Skipped' : 'Skip'}</button>` : ''}
+        </div></div>`).join('')}</div>
+      <div class="btns" style="margin-top:12px">${page > 0 ? '<button class="btn light" id="sh_prev">‹ Back</button>' : ''}${(page + 1) * PER < rows.length ? '<button class="btn grow" id="sh_next">Next ›</button>' : '<button class="btn grow" id="sh_done">Done ✓</button>'}</div>`;
+    body.querySelectorAll('[data-r]').forEach((card) => {
+      const r = rows.find((x) => x.id === card.dataset.r);
+      card.querySelectorAll('select').forEach((sel) => (sel.onchange = () => { r[sel.dataset.k] = sel.value || null; r.touched = true; }));
+      const sk = card.querySelector('[data-skip]'); if (sk) sk.onclick = () => { r.skip = !r.skip; draw(); };
+      const th = card.querySelector('[data-th]'); r.thumb?.().then((u) => { if (u) th.innerHTML = `<img src="${esc(u)}" alt="">`; });
+      th.onclick = async () => { const u = await r.thumb?.(); if (u) sheet(`<img src="${esc(u.replace(/\/thumbnails\/.*$/, '') && u)}" style="width:100%;border-radius:14px">`); };
+    });
+    const pv = body.querySelector('#sh_prev'); if (pv) pv.onclick = () => { page--; draw(); };
+    const nx = body.querySelector('#sh_next'); if (nx) nx.onclick = () => { page++; draw(); s.scrollTop = 0; };
+    const dn = body.querySelector('#sh_done'); if (dn) dn.onclick = () => { s.close(); onDone(rows); };
+  };
+  draw();
+}
+
+/** After import: documents that still look unsure. */
+route('review', async () => {
+  const docs = vault.docs.filter((d) => d.unsure);
+  if (!docs.length) { app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">Needs sorting</h1></div><div class="empty"><div class="e">🎉</div>Everything is sorted.</div>`; return; }
+  app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">Needs sorting</h1></div>
+    <p class="small muted">${docs.length} documents Vaulty wasn't sure about. Fix them here – the file is moved to the right folder and renamed.</p>
+    <button class="btn block" id="rv_go">Start sorting</button>
+    ${AI.aiReadEnabled() ? '<button class="btn ghost block" id="rv_ai" style="margin-top:8px">✨ Let AI suggest first</button>' : ''}
+    <div class="list" style="margin-top:12px">${docs.slice(0, 50).map((d) => docRow(d)).join('')}</div>`;
+  wireDocs();
+  $('#rv_go').onclick = () => sortHelper(docs.map((d) => ({ id: d.id, title: d.title, sub: d.source?.path || d.path, thumb: () => (thumbCache.has(d.itemId) ? thumbCache.get(d.itemId) : (thumbCache.set(d.itemId, OD.thumbnail(d.itemId)), thumbCache.get(d.itemId))), personId: d.personId, category: d.category })), {
+    title: 'Sort these documents', canSkip: false,
+    onDone: async (rows) => {
+      let n = 0;
+      for (const r of rows) {
+        const d = vault.docs.find((x) => x.id === r.id);
+        const changed = r.touched && (r.personId !== d.personId || r.category !== d.category);
+        if (changed) {
+          d.personId = r.personId; d.category = r.category; d.personLocked = true;
+          d.type = typeForCategory(d.type, d.category);
+          try { await OD.moveInVault(d.itemId, folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null }, d.personId)); if (!d.titleLocked) { d.title = titleFor(d.source?.path || d.name, { ...d, vehicle: d.vehicle }, d.personId); await renameFile(d, d.title); } } catch (e) { console.warn(e); }
+          n++;
+        }
+        if (r.touched) { d.unsure = false; d.updated = new Date().toISOString(); }
+      }
+      await save(n ? `${n} documents moved ✔︎` : 'Saved'); render();
+    },
+  });
+  const ai = $('#rv_ai');
+  if (ai) ai.onclick = async () => {
+    ai.disabled = true;
+    for (const [i, d] of docs.filter((x) => isImg(x.name) || isPdf(x.name)).entries()) {
+      ai.textContent = `Reading ${i + 1}…`;
+      try { await aiReadDoc(d, true); d.unsure = false; } catch (e) { if (/limit/i.test(e.message)) { toast(e.message); break; } }
+      await sleep(4500);
+    }
+    await save('AI sorted what it could ✨'); render();
+  };
+});
 
 // ---------------------------------------------------------------- SHARE BAG (pick documents from anywhere, share together)
 const bag = new Set(LS.get('bag', []));
@@ -180,7 +336,7 @@ async function shareBag() {
       let files = [];
       if (fmt === 'merge') {
         const pages = [];
-        for (const [i, d] of docs.entries()) { status(`Adding ${i + 1} of ${docs.length}: ${d.title}`); pages.push(...(await toPages(await OD.getBlob(d.itemId), d.name))); }
+        for (const [i, d] of docs.entries()) { status(`Adding ${i + 1} of ${docs.length}: ${d.title}`); pages.push(...(await toPages(await OD.getBlob(d.itemId), d.name, d.pdfPassword))); }
         status('Building PDF…');
         const names = [...new Set(docs.map((d) => firstName(d.personId)).filter(Boolean))].join(' & ');
         files = [new File([await pagesToPdf(pages)], safeName(`${names || 'Documents'} – ${docs.length} documents – ${todayStr()}`) + '.pdf', { type: 'application/pdf' })];
@@ -189,7 +345,7 @@ async function shareBag() {
           status(`Preparing ${i + 1} of ${docs.length}: ${d.title}`);
           const blob = await OD.getBlob(d.itemId);
           const f = canConvert(blob, d.name) || fmt === 'original' ? fmt : 'original';
-          files.push(...(await convertForShare(blob, safeName(d.title) + extOf(d.name), f)));
+          files.push(...(await convertForShare(blob, safeName(d.title) + extOf(d.name), d.locked && !d.pdfPassword ? 'original' : f, undefined, d.pdfPassword)));
         }
       }
       const mb = files.reduce((n, f) => n + f.size, 0) / 1048576;
@@ -222,10 +378,12 @@ route('home', async () => {
 
   app.innerHTML = `
   <div class="top"><div class="logo">V</div><div class="grow"><div class="muted small">${greet}${me ? ', ' + esc(me.name.split(' ')[0]) : ''} 👋</div><b style="font-size:20px">Vaulty</b></div>
+    <button class="iconbtn" id="refBtn" title="Refresh">🔄</button>
     <button class="iconbtn" onclick="location.hash='#/reminders'" title="Reminders" style="position:relative">🔔${upcoming(30).length ? `<span style="position:absolute;top:-4px;right:-4px;background:var(--red);color:#fff;border-radius:9px;font-size:11px;padding:1px 6px;font-weight:800">${upcoming(30).length}</span>` : ''}</button>
     <button class="iconbtn" id="addBtn" title="Add document">＋</button></div>
   <div class="search"><span>🔎</span><input id="q" placeholder="Search… passport, ആധാർ, car insurance" enterkeyhint="search"></div>
   <div id="sres"></div>
+  ${vault.docs.some((d) => d.unsure) ? `<button class="alert amber" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/review'"><b>🤔 ${vault.docs.filter((d) => d.unsure).length} documents need sorting</b><span class="small">Tell Vaulty whose they are and where they go</span></button>` : ''}
   <div class="chips"><button class="chip" data-quick="scan">📄 Scan</button><button class="chip" data-quick="upload">📎 Upload</button><button class="chip" data-quick="paste">📋 Paste</button></div>
   ${vault.docs.length === 0 ? `<div class="card" style="margin-top:14px"><b>Let's fill your vault 📥</b><p class="small muted">Copy your existing OneDrive documents into Vaulty. Your original folder stays exactly as it is.</p><a class="btn" href="#/import">Import my documents</a></div>` : ''}
   ${(() => { const up = upcoming(60); return up.length || noExpiry ? `<h2>Coming up <small onclick="location.hash='#/reminders'">All reminders ›</small></h2><div class="list">${up.slice(0, 5).map(upRow).join('')}</div>
@@ -241,6 +399,7 @@ route('home', async () => {
   wireDocs(); wireUp();
   quick.slice(0, 3).forEach(prefetch);
   $('#addBtn').onclick = () => addDocument();
+  $('#refBtn').onclick = (e) => refreshVault(e.currentTarget);
   app.querySelectorAll('[data-quick]').forEach((b) => (b.onclick = async () => {
     if (b.dataset.quick === 'scan') { const f = await openScanner(); if (f) addDocument([f]); }
     else if (b.dataset.quick === 'paste') { const f = await pasteFiles(); if (f.length) addDocument(f); }
@@ -292,10 +451,11 @@ route('browse', async (kind, arg, arg2) => {
   if (kind === 'folder') return browseFolder(arg);
   if (kind === 'expiry') return browseExpiry();
   const m = state.browseMode;
-  app.innerHTML = `<div class="top"><h1 class="grow">Browse</h1></div>
+  app.innerHTML = `<div class="top"><h1 class="grow">Browse</h1><button class="iconbtn" id="refB">🔄</button></div>
    <div class="seg"><button data-m="people" class="${m === 'people' ? 'on' : ''}">👨‍👩‍👧‍👦 People</button><button data-m="cats" class="${m === 'cats' ? 'on' : ''}">🗂️ Categories</button><button data-m="folders" class="${m === 'folders' ? 'on' : ''}">📁 Folders</button></div>
    <div id="bb"></div>`;
   app.querySelectorAll('.seg button').forEach((b) => (b.onclick = () => { state.browseMode = b.dataset.m; LS.set('browseMode', b.dataset.m); render(); }));
+  $('#refB').onclick = (e) => refreshVault(e.currentTarget);
   const bb = $('#bb');
   if (m === 'people') {
     bb.innerHTML = `<div class="list">${[...vault.people, { id: '_none', name: 'Household / shared', color: '#94a3b8', relation: 'house, cars, bills' }].map((p) => {
@@ -361,6 +521,8 @@ function browseCat(cid, sub) {
       wireSort(); return wireDocs();
     }
     body = `<p class="muted small">${rows.filter((r) => r.name !== 'Other').length} vehicles in your history. Tap one for its papers.</p><div class="timeline">${rows.map((r) => `<div class="tl"><button class="folder" onclick="location.hash='#/browse/cat/vehicle/${encodeURIComponent(r.name)}'"><span style="font-size:26px">${/\/bike\//i.test(r.ds[0].source?.path || '') || /bike|motor|bmw|pulsar|honda (cb|nx|cbr)|yamaha|royal enfield|ktm|ducati|activa|aviator/i.test(r.name) ? '🏍️' : '🚗'}</span><div class="grow"><b>${esc(r.name)}</b><div class="small muted">${COUNTRY[r.country] || ''} · ${isFinite(r.from) ? (r.from === r.to ? r.from : r.from + '–' + r.to) : ''} · ${r.ds.length} files${r.ins?.expiryDate ? ' · insurance to ' + fmtDate(r.ins.expiryDate) : ''}</div></div>›</button></div>`).join('')}</div>`;
+  } else if (cid === 'property') {
+    body = shown.length ? groupHtml(shown, (d) => (d.country === 'AE' ? '🏙️ ' : '🏡 ') + (d.property || propName(d.source?.path || '') || 'Other property papers')) : '<div class="empty"><div class="e">🫙</div>Nothing here yet</div>';
   } else {
     body = shown.length ? groupHtml(shown, (d) => person(d.personId)?.name || '🏠 Household') : '<div class="empty"><div class="e">🫙</div>Nothing here yet</div>';
   }
@@ -445,6 +607,7 @@ function openDoc(id) {
       <dt>Category</dt><dd>${CAT[d.category]?.icon} ${esc(CAT[d.category]?.label)}</dd>
       ${d.ai?.summary_en ? `<dt>Summary</dt><dd style="font-weight:500">${esc(d.ai.summary_en)}${d.ai.summary_ml ? `<br><span class="muted">${esc(d.ai.summary_ml)}</span>` : ''}</dd>` : ''}
       ${d.notes ? `<dt>Notes</dt><dd style="font-weight:500">${esc(d.notes)}</dd>` : ''}
+      ${d.locked ? `<dt>Password</dt><dd>${d.pdfPassword ? `<span id="pwv">••••••••</span> <button class="chip" id="pwShow">👁 Show</button> <button class="chip" id="pwCopy">Copy</button>` : `<button class="chip" id="pwSet">🔒 Enter password</button>`}</dd>` : ''}
       <dt>File</dt><dd class="small" style="font-weight:500;word-break:break-all">${esc(d.name)}</dd>
       ${d.source?.path ? `<dt>Copied from</dt><dd class="small muted" style="font-weight:500;word-break:break-all">${esc(d.source.path)}</dd>` : ''}
     </dl>
@@ -461,12 +624,20 @@ function openDoc(id) {
     try {
       const blob = await OD.getBlob(d.itemId);
       const url = URL.createObjectURL(blob);
+      if (isPdf(d.name) && d.locked === undefined) { await detectLock(d, blob); if (d.locked) { await autoUnlock(d).catch(() => {}); save(); } }
       if (isImg(d.name)) pv.innerHTML = `<img src="${url}" alt="">`;
+      else if (isPdf(d.name) && d.locked) {
+        if (!d.pdfPassword) { pv.innerHTML = `<div class="empty"><div class="e">🔒</div>Password-protected PDF<br><button class="btn" style="margin-top:10px" id="pvUnlock">Enter password</button></div>`; pv.querySelector('#pvUnlock').onclick = () => { s.close(); unlockSheet([d]); }; }
+        else { const pages = await pdfCanvases(blob, 1.6, d.pdfPassword, 4); pv.innerHTML = ''; pv.style.display = 'block'; pages.forEach((c) => { c.style.cssText = 'width:100%;display:block;margin-bottom:6px'; pv.appendChild(c); }); }
+      }
       else if (isPdf(d.name)) pv.innerHTML = `<iframe src="${url}#toolbar=0" title="preview"></iframe>`;
       else pv.innerHTML = `<div class="empty"><div class="e">${docIcon(d)}</div>Preview not available – use Share or Save</div>`;
     } catch (e) { pv.innerHTML = `<div class="empty">Could not load preview<br><span class="small">${esc(e.message)}</span></div>`; }
   })();
   s.querySelector('#shareB').onclick = () => shareDoc(d);
+  const pws = s.querySelector('#pwShow'); if (pws) pws.onclick = async () => { if (await requirePin()) s.querySelector('#pwv').textContent = d.pdfPassword; };
+  const pwc = s.querySelector('#pwCopy'); if (pwc) pwc.onclick = async () => { if (await requirePin()) { await navigator.clipboard.writeText(d.pdfPassword).catch(() => {}); toast('Password copied'); } };
+  const pwe = s.querySelector('#pwSet'); if (pwe) pwe.onclick = () => { s.close(); unlockSheet([d]); };
   s.querySelector('#dlB').onclick = async () => downloadFile(await fileFor(d));
   s.querySelector('#edB').onclick = () => { s.close(); editDoc(d); };
   s.querySelector('#bagB').onclick = (e) => { togglePick(d.id); e.target.textContent = bag.has(d.id) ? '✓ In share bag' : '🧺 Add to share bag'; };
@@ -521,7 +692,8 @@ async function tidyNames() {
 }
 
 async function aiReadDoc(d, quiet) {
-  const blob = await OD.getBlob(d.itemId);
+  let blob = await OD.getBlob(d.itemId);
+  if (d.locked) { if (!d.pdfPassword) throw new Error('Unlock this PDF first (Enter password)'); blob = await pagesToPdf(await pdfCanvases(blob, 1.5, d.pdfPassword, 3)); }
   const r = await AI.readDocument(blob, vault.people.map((p) => p.name), Object.keys(TYPES));
   if (r.type && TYPES[r.type]) { d.type = r.type; d.category = TYPES[r.type].cat; }
   if (r.title && !d.titleLocked) { d.title = r.title; d.ai_title = r.title; }
@@ -564,12 +736,15 @@ function editDoc(d) {
    <div class="btns"><button class="btn grow" id="e_save">Save</button><button class="btn danger" id="e_del">Remove</button></div>`);
   s.querySelector('#e_type').onchange = (e) => { s.querySelector('#e_cat').value = TYPES[e.target.value].cat; };
   s.querySelector('#e_save').onclick = async () => {
+    const before = { personId: d.personId, category: d.category };
     const v = (id) => s.querySelector('#' + id)?.value ?? '';
     if (v('e_person') !== (d.personId || '')) d.personLocked = true;
     const newTitle = v('e_title').trim() || d.title;
     if (newTitle !== d.title) { d.titleLocked = true; renameFile(d, newTitle).catch(() => {}); }
     Object.assign(d, { title: newTitle, personId: v('e_person') || null, type: v('e_type'), category: v('e_cat'), issueDate: v('e_issue'), expiryDate: v('e_exp'), number: v('e_num').trim(), country: v('e_cty'), status: v('e_status'), notes: v('e_notes').trim(), private: s.querySelector('#e_priv').checked, updated: new Date().toISOString() });
     if (s.querySelector('#e_veh')) d.vehicle = v('e_veh').trim();
+    d.unsure = false;
+    if (d.itemId && (before.personId !== d.personId || before.category !== d.category)) OD.moveInVault(d.itemId, folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' }, d.personId)).catch(() => {});
     if (d.expiryDate) d.year = +d.expiryDate.slice(0, 4);
     s.close(); await save('Saved ✔︎'); render(); openDoc(d.id);
   };
@@ -583,10 +758,18 @@ function editDoc(d) {
 
 // ---------------------------------------------------------------- ADD NEW DOCUMENT
 
+/** Which property a document belongs to, using your own names from the setup file (e.g. "Kozhikode (Calicut) Shop"). */
+function propName(path) {
+  const raw = propertyOf(path || '');
+  if (!raw) return '';
+  const map = vault?.settings?.rules?.propertyNames || {};
+  const hit = Object.entries(map).find(([k]) => raw.toLowerCase() === k || raw.toLowerCase().includes(k));
+  return hit ? hit[1] : raw.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
 const firstName = (pid) => person(pid)?.name.split(' (')[0].split(' ')[0];
 /** Recognisable title for a document, e.g. "Shaheer – Passport – 2025" or "Al Shahir – Building Tax – 2025-26". */
 function titleFor(path, c, pid) {
-  return niceTitle({ path, type: c.type, country: c.country, personName: firstName(pid ?? c.personId), vehicle: c.vehicle?.name || c.vehicle, property: propertyOf(path), year: c.year });
+  return niceTitle({ path, type: c.type, country: c.country, personName: firstName(pid ?? c.personId), vehicle: c.vehicle?.name || c.vehicle, property: c.property || (c.category === 'property' || /tax|deed|tenancy|utility/.test(c.type) ? propName(path) : ''), year: c.year });
 }
 const extOf = (n, type = '') => (n.match(/\.[a-z0-9]+$/i) || [/pdf/.test(type) ? '.pdf' : '.jpg'])[0].toLowerCase().replace('.jpeg', '.jpg');
 
@@ -595,7 +778,7 @@ function newDoc(f, c) {
   const priv = /credential|credit card|user id|login|password|statement|transactions_/i.test(f.path || f.name);
   return {
     id: uid(), itemId: f.itemId, name: f.name, path: f.vaultPath || '', title: c.title, personId: c.personId || null,
-    type: c.type, category: c.category, country: c.country || '', vehicle: c.vehicle?.name || null, year: c.year,
+    type: c.type, category: c.category, country: c.country || '', vehicle: c.vehicle?.name || (typeof c.vehicle === 'string' ? c.vehicle : null), property: c.property || null, year: c.year,
     old: !!c.old, size: f.size, modified: f.modified, added: now, updated: now, private: priv,
     source: f.source || null,
   };
@@ -604,7 +787,7 @@ function folderFor(c, personId) {
   const p = person(personId);
   const who = p ? safeName(p.name) : 'Household';
   const cat = safeName(CAT[c.category]?.label || 'Other');
-  const veh = c.category === 'vehicle' && c.vehicle ? '/' + safeName(c.vehicle.name || c.vehicle) : '';
+  const veh = c.category === 'vehicle' && c.vehicle ? '/' + safeName(c.vehicle.name || c.vehicle) : c.category === 'property' && c.property ? '/' + safeName(c.property) : '';
   return `files/${who}/${cat}${veh}${c.old ? '/Old' : ''}`;
 }
 
@@ -661,9 +844,12 @@ function addDocument(initial) {
           if (!typedTitle) await renameFile(d, d.title).catch(() => {});
           d.expiryDate = s.querySelector('#a_exp').value; d.personLocked = !!pid; d.year = d.expiryDate ? +d.expiryDate.slice(0, 4) : new Date().getFullYear();
           vault.docs.push(d); last = d;
+          if (isPdf(d.name) && await isEncryptedPdf(f).catch(() => false)) { d.locked = true; await autoUnlock(d).catch(() => {}); }
           if (s.querySelector('#a_ai')?.checked && !d.private) { try { await aiReadDoc(d, true); if (typedTitle) d.title = typedTitle; } catch (err) { toast(err.message); } }
         }
-        await save('Saved to Vaulty ✔︎'); s.close(); render(); if (last) openDoc(last.id);
+        await save('Saved to Vaulty ✔︎'); s.close(); render();
+        const lk = vault.docs.filter((x) => x.locked && !x.pdfPassword && files.length && x.added >= last?.added);
+        if (lk.length) unlockSheet(lk); else if (last) openDoc(last.id);
       } catch (err) { toast('Upload failed: ' + err.message); e.target.disabled = false; e.target.textContent = 'Save to Vaulty'; }
     };
   };
@@ -739,8 +925,7 @@ function suggestions() {
   const props = new Map();
   for (const d of vault.docs) {
     if (d.category !== 'property' || d.country !== 'IN') continue;
-    const segs = (d.source?.path || d.path || '').split('/').slice(0, -1).filter((s) => !/^(products|old|files|building tax|land tax|\d{4}.*|property & home|household)$/i.test(s));
-    const name = segs[segs.length - 1] || 'My property';
+    const name = d.property || propName(d.source?.path || '') || 'My property';
     if (!props.has(name)) props.set(name, new Set());
     props.get(name).add(/land/i.test(d.path + d.title + (d.source?.path || '')) ? 'land' : d.type === 'property_tax' ? 'building' : 'deed');
   }
@@ -837,6 +1022,20 @@ function calendarExport() {
   const ics = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Vaulty//EN\r\nX-WR-CALNAME:Vaulty reminders\r\n${ev.join('\r\n')}\r\nEND:VCALENDAR\r\n`;
   downloadFile(new File([ics], 'Vaulty reminders.ics', { type: 'text/calendar' }));
   toast(`${ev.length} reminders – tap “Add All” in Calendar`, 4000);
+}
+
+/** Pull the latest index from OneDrive (e.g. documents your wife added). */
+async function refreshVault(btn) {
+  if (btn) btn.classList.add('spinning');
+  try {
+    const v = await OD.loadVault();
+    if (v) { v.people ||= []; v.docs ||= []; v.deleted ||= []; v.reminders ||= []; vault = v; markLatest(vault.docs); }
+    if ((vault.pending || []).length) await finishPending(() => {}, 1);
+    thumbCache.clear();
+    toast(vault._offline ? 'Offline – showing saved copy' : `Up to date · ${vault.docs.length} documents`);
+    render();
+  } catch (e) { toast('Could not refresh: ' + e.message); }
+  if (btn) btn.classList.remove('spinning');
 }
 
 /** On open: app-icon badge + a once-a-day heads-up for anything due within a week. */
@@ -1024,7 +1223,7 @@ route('import', async () => {
       path = await OD.resolveSourcePath(path); showSrc(path); LS.set('sourceFolder', path);
       const files = await OD.scanSource(path, (n) => (box.innerHTML = `<span class="spin"></span> Found ${n} files…`));
       const dups = findDuplicates(files);
-      const already = new Set(vault.docs.map((d) => d.source?.id).filter(Boolean));
+      const already = new Set([...vault.docs.map((d) => d.source?.id), ...(vault.pending || []).map((p) => p.src?.id)].filter(Boolean));
       const items = files.map((f) => ({ f, c: classify(f, vault.people, vault.settings?.rules || {}) }));
       const opts = { media: false, dups: false };
       const pick = () => items.filter(({ f, c }) => !already.has(f.id) && (!c.skip || (opts.media && c.media)) && (opts.dups || !dups.has(f.path)));
@@ -1038,11 +1237,27 @@ route('import', async () => {
           <h2>Will copy ${list.length} files (${mb} MB)</h2>
           <table class="mini">${CATEGORIES.filter((c) => byCat[c.id]).map((c) => `<tr><td>${c.icon} ${esc(c.label)}</td><td>${byCat[c.id]}</td></tr>`).join('')}</table>
           <h2>By person</h2><table class="mini">${Object.entries(byP).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</table>
+          ${(() => { const u = list.filter(({ c }) => isUnsure(c) && !c.reviewed); return u.length ? `<div class="note" style="margin-top:14px">🤔 <b>${u.length} files are unclear</b> – no name in the file or unknown type.<br><button class="btn" id="helpSort" style="margin-top:8px">Help sort them (2 min)</button> <span class="small muted">or copy now and sort later</span></div>` : ''; })()}
           <div style="height:14px"></div><button class="btn block" id="go">📥 Copy ${list.length} files into Vaulty</button>
           <p class="tiny muted">You can leave this screen open; if it stops, tap Scan again and it continues where it left off.</p></div>`;
         $('#o_d').onchange = (e) => { opts.dups = e.target.checked; sum(); };
         $('#o_m').onchange = (e) => { opts.media = e.target.checked; sum(); };
         $('#go').onclick = () => runImport(list, box);
+        const hs = $('#helpSort');
+        if (hs) hs.onclick = () => {
+          const u = list.filter(({ c }) => isUnsure(c) && !c.reviewed);
+          sortHelper(u.map(({ f, c }) => ({ id: f.id, title: f.path.split('/').pop(), sub: f.path, thumb: () => OD.sourceThumb(f), personId: c.personId, category: c.category, ref: c })), {
+            title: 'Help sort unclear files', canSkip: true,
+            onDone: (rows) => {
+              for (const r of rows) {
+                const c = r.ref; c.reviewed = true;
+                if (r.skip) { const it = items.find((x) => x.c === c); if (it) { it.c.skip = true; it.c.skipReason = 'skipped by you'; } continue; }
+                if (r.touched) { c.personId = r.personId; c.category = r.category; c.type = typeForCategory(c.type, r.category); c.typeFromFolder = false; }
+              }
+              toast('Thanks – sorted ✔︎'); sum();
+            },
+          });
+        };
       };
       sum();
     } catch (e) { box.innerHTML = `<div class="note">Could not open that folder: ${esc(e.message)}<br>Tap the folder above to choose it.</div>`; if (e.status === 404) pickFolder('', (p) => { showSrc(p); LS.set('sourceFolder', p); box.innerHTML = ''; }); }
@@ -1073,42 +1288,90 @@ function pickFolder(start, onPick) {
 }
 
 async function runImport(list, box) {
-  let done = 0, failed = 0; const t0 = Date.now();
-  // clear names, numbered in date order when several share a name (e.g. tax bills)
+  const t0 = Date.now();
+  // clear names, numbered in date order when several share a name
+  list.forEach((x) => { if (x.c.category === 'property') x.c.property = propName(x.f.path); });
   const named = list.map((x) => ({ x, title: titleFor(x.f.path, x.c), sortKey: (x.c.year || '') + (x.f.modified || '') + x.f.path }));
-  const existing = vault.docs.map((d) => ({ title: d.title.replace(/ \(\d+ of \d+\)$/, ''), sortKey: '0' }));
-  numberSeries([...named]);
+  numberSeries(named);
   named.forEach((n) => { n.x.c.title = n.title; });
-  void existing;
-  box.innerHTML = `<div class="card"><b id="ip">Copying…</b><div class="progress" style="margin:12px 0"><i id="ib" style="width:0"></i></div><div class="small muted" id="il"></div><button class="btn light block" id="stop" style="margin-top:12px">Pause</button></div>`;
+  const used = new Set((vault.pending || []).map((p) => (p.folder + '/' + p.name).toLowerCase()));
+  vault.pending ||= [];
+  let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  box.innerHTML = `<div class="card"><b id="ip">Sending to OneDrive…</b><div class="progress" style="margin:12px 0"><i id="ib" style="width:0"></i></div><div class="small muted" id="il"></div>
+    <p class="tiny muted">OneDrive copies the files on its own servers. Keep Vaulty open for this first step (about ${Math.max(1, Math.round(list.length / 250))} min) – after that it continues even if your phone locks.</p><button class="btn light block" id="stop" style="margin-top:8px">Pause</button></div>`;
   let stop = false; $('#stop').onclick = () => { stop = true; $('#stop').textContent = 'Pausing…'; };
-  const used = new Set();
+  let sent = 0, viaPhone = 0, failed = 0;
   const queue = [...list];
   const worker = async () => {
     while (queue.length && !stop) {
       const { f, c } = queue.shift();
       const folder = folderFor(c, c.personId);
-      let name = safeName(c.title) + extOf(f.path);
-      for (let k = 2; used.has(folder + '/' + name.toLowerCase()); k++) name = safeName(c.title) + ` (${k})` + extOf(f.path);
-      used.add(folder + '/' + name.toLowerCase());
+      const ext = extOf(f.path);
+      let name = safeName(c.title) + ext;
+      for (let k = 2; used.has((folder + '/' + name).toLowerCase()); k++) name = safeName(c.title) + ` (${k})` + ext;
+      used.add((folder + '/' + name).toLowerCase());
+      const meta = { name, folder, src: { id: f.id, driveId: f.driveId, path: f.path }, size: f.size, modified: f.modified, c: { ...c, vehicle: c.vehicle?.name || c.vehicle || null } };
       try {
-        const it = await OD.copyIntoVault(f, folder, name);
-        vault.docs.push(newDoc({ itemId: it.id, name: it.name || name, vaultPath: `${folder}/${it.name || name}`, size: f.size, modified: f.modified, path: f.path, source: { id: f.id, path: f.path } }, c));
+        const folderId = await OD.requestCopy(f, folder, name).catch(() => false);
+        if (folderId) { vault.pending.push({ ...meta, folderId }); }
+        else { const it = await OD.copyViaPhone(f, folder, name); addImported(meta, it); viaPhone++; }
       } catch (e) { failed++; console.warn('import failed', f.path, e); }
-      done++;
-      const pct = Math.round((done / list.length) * 100);
-      $('#ib').style.width = pct + '%';
-      $('#ip').textContent = `Copied ${done - failed} of ${list.length}${failed ? ` · ${failed} failed` : ''}`;
-      const eta = Math.round(((Date.now() - t0) / done) * (list.length - done) / 60000);
-      $('#il').textContent = `${f.path.split('/').pop()} ${eta > 0 ? '· about ' + eta + ' min left' : ''}`;
-      if (done % 20 === 0) await save();
+      sent++;
+      $('#ib').style.width = Math.round((sent / list.length) * 100) + '%';
+      $('#ip').textContent = `Sent ${sent} of ${list.length} to OneDrive${failed ? ` · ${failed} failed` : ''}`;
+      const eta = Math.round(((Date.now() - t0) / sent) * (list.length - sent) / 60000);
+      $('#il').textContent = `${f.path.split('/').pop()}${eta > 0 ? ' · about ' + eta + ' min left' : ''}`;
+      if (sent % 40 === 0) await save();
     }
   };
-  await Promise.all([worker(), worker(), worker(), worker()]);
-  if (!stop) { vault.settings ||= {}; vault.settings.importedAt = new Date().toISOString(); }
+  await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
   await save();
-  box.innerHTML = `<div class="card" style="text-align:center"><div style="font-size:48px">${stop ? '⏸️' : '🎉'}</div><b>${stop ? 'Paused' : 'All done!'}</b><p class="muted">${done - failed} files copied into Apps › Vaulty${failed ? `, ${failed} failed (tap Scan again to retry)` : ''}. Your original folder is unchanged.</p><a class="btn" href="#/">Open my vault</a></div>`;
+  if (!stop) {
+    $('#ip').textContent = 'OneDrive is copying… checking which files are done';
+    await finishPending((done, left) => { $('#il').textContent = `${done} ready · ${left} still copying`; });
+  }
+  try { await lock?.release(); } catch {}
+  const left = (vault.pending || []).length;
+  if (!stop && !left) { vault.settings ||= {}; vault.settings.importedAt = new Date().toISOString(); await save(); }
+  box.innerHTML = `<div class="card" style="text-align:center"><div style="font-size:48px">${stop ? '⏸️' : left ? '⏳' : '🎉'}</div><b>${stop ? 'Paused' : left ? 'Almost done' : 'All done!'}</b>
+    <p class="muted">${stop ? 'Tap Scan again any time to continue.' : left ? `${left} files are still being copied by OneDrive – Vaulty adds them automatically next time you open it.` : 'Your documents are in Apps › Vaulty.'} Your original folder is unchanged.${viaPhone ? ` (${viaPhone} copied through the phone.)` : ''}${failed ? ` ${failed} failed – tap Scan again to retry.` : ''}</p>
+    ${vault.docs.some((d) => d.unsure) ? `<a class="btn ghost" href="#/review" style="margin-bottom:8px">🤔 Sort ${vault.docs.filter((d) => d.unsure).length} unclear files</a><br>` : ''}
+    <button class="btn ghost" id="chkLocks" style="margin-bottom:8px">🔑 Check for password-protected PDFs</button><br>
+    <a class="btn" href="#/">Open my vault</a></div>`;
+  $('#chkLocks').onclick = findLockedPdfs;
 }
+
+function addImported(meta, it) {
+  const nd = newDoc({ itemId: it.id, name: it.name || meta.name, vaultPath: `${meta.folder}/${it.name || meta.name}`, size: meta.size, modified: meta.modified, path: meta.src.path, source: { id: meta.src.id, path: meta.src.path } }, meta.c);
+  if (isUnsure(meta.c) && !meta.c.reviewed) nd.unsure = true;
+  vault.docs.push(nd);
+  return nd;
+}
+
+/** Match OneDrive's finished copies to the index (also runs automatically when the app opens). */
+async function finishPending(onTick = () => {}, rounds = 12) {
+  for (let round = 0; round < rounds && (vault.pending || []).length; round++) {
+    const byFolder = new Map();
+    for (const p of vault.pending) { if (!byFolder.has(p.folderId)) byFolder.set(p.folderId, []); byFolder.get(p.folderId).push(p); }
+    const known = new Set(vault.docs.map((d) => d.itemId));
+    const stillWaiting = [];
+    for (const [fid, ps] of byFolder) {
+      let files = [];
+      try { files = await OD.folderFiles(fid); } catch { stillWaiting.push(...ps); continue; }
+      const byName = new Map(files.map((x) => [x.name.toLowerCase(), x]));
+      for (const p of ps) {
+        const it = byName.get(p.name.toLowerCase());
+        if (it && !known.has(it.id)) { addImported(p, it); known.add(it.id); }
+        else if (!it) { p.tries = (p.tries || 0) + 1; if (p.tries < 60) stillWaiting.push(p); }
+      }
+    }
+    vault.pending = stillWaiting;
+    onTick(vault.docs.length, stillWaiting.length);
+    await save();
+    if (stillWaiting.length) await sleep(round < 3 ? 3000 : 8000);
+  }
+}
+
 const mode = () => OD.mode();
 
 // ---------------------------------------------------------------- MORE / SETTINGS
@@ -1124,6 +1387,8 @@ route('more', async (sub) => {
      <button class="folder" onclick="location.hash='#/more/family'"><span style="font-size:24px">👨‍👩‍👧‍👦</span><div class="grow"><b>Family members</b><div class="small muted">${vault.people.length} people · names, relations, nicknames</div></div>›</button>
      <button class="folder" id="shareV"><span style="font-size:24px">🤝</span><div class="grow"><b>Share with my wife / family</b><div class="small muted">Use Vaulty on another phone</div></div>›</button>
      ${root.webUrl ? `<a class="folder" href="${esc(root.webUrl)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span style="font-size:24px">☁️</span><div class="grow"><b>Open vault folder in OneDrive</b><div class="small muted">Apps › Vaulty</div></div>›</a>` : ''}
+     <button class="folder" onclick="location.hash='#/review'"><span style="font-size:24px">🤔</span><div class="grow"><b>Needs sorting</b><div class="small muted">${vault.docs.filter((d) => d.unsure).length} unclear documents</div></div>›</button>
+     <button class="folder" id="locks"><span style="font-size:24px">🔑</span><div class="grow"><b>Password-protected PDFs</b><div class="small muted">${vault.docs.filter((d) => d.locked).length ? vault.docs.filter((d) => d.locked && !d.pdfPassword).length + ' still locked · ' + vault.docs.filter((d) => d.pdfPassword).length + ' unlocked' : 'Find locked PDFs and save their passwords'}</div></div>›</button>
      <button class="folder" id="tidy"><span style="font-size:24px">🏷️</span><div class="grow"><b>Tidy up names</b><div class="small muted">Clear names like “Shaheer – Passport – 2025”, numbered in date order</div></div>›</button>
      <button class="folder" id="exp"><span style="font-size:24px">📊</span><div class="grow"><b>Export list (CSV)</b><div class="small muted">All documents with expiry dates</div></div>›</button>
    </div>
@@ -1139,6 +1404,7 @@ route('more', async (sub) => {
    </div>
    <h2>Security</h2><div class="list">
      <button class="folder" id="pinB"><span style="font-size:24px">🔐</span><div class="grow"><b>${LS.get('pin') ? 'Change / remove PIN' : 'Set an app PIN'}</b><div class="small muted">Lock Vaulty when you leave it</div></div>›</button>
+     <button class="folder" id="upd"><span style="font-size:24px">⬆️</span><div class="grow"><b>Update the app</b><div class="small muted">Load the newest version of Vaulty</div></div>›</button>
      <button class="folder" id="out"><span style="font-size:24px">🚪</span><div class="grow"><b>Sign out</b></div>›</button>
    </div>
    <p class="tiny muted" style="text-align:center;margin-top:24px">Vaulty · your files stay in your own OneDrive</p>`;
@@ -1150,7 +1416,9 @@ route('more', async (sub) => {
     downloadFile(new File(['﻿' + rows.map((r) => r.map((x) => `"${String(x ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')], 'Vaulty documents.csv', { type: 'text/csv' }));
   };
   $('#pinB').onclick = setPin;
+  $('#upd').onclick = async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.update(); for (const k of await caches.keys()) if (k.startsWith('vaulty-v')) await caches.delete(k); } catch {} location.reload(); };
   $('#tidy').onclick = tidyNames;
+  $('#locks').onclick = () => (vault.docs.some((d) => isPdf(d.name) && d.locked === undefined) ? findLockedPdfs() : unlockSheet(vault.docs.filter((d) => d.locked)));
   $('#shareV').onclick = () => {
     if (mode() === 'member') return sheet(`<b style="font-size:19px">Shared vault</b><p class="muted">You're using a vault shared by the owner.</p>`);
     const url = location.origin + location.pathname;
@@ -1252,6 +1520,7 @@ async function boot() {
     if (!location.hash && vault.docs.length === 0 && mode() === 'owner') location.hash = '#/import';
     render();
     checkSharedInbox().catch(() => {});
+    if ((vault.pending || []).length) finishPending(() => {}, 3).then(() => { if (!vault.pending.length) { (vault.settings ||= {}).importedAt ||= new Date().toISOString(); save(`Import finished – ${vault.docs.length} documents 🎉`); } render(); }).catch(() => {});
     setTimeout(remindOnOpen, 800);
   } catch (e) {
     if (e.message === 'NOT_SIGNED_IN') return welcome();

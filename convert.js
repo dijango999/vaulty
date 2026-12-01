@@ -28,11 +28,29 @@ async function imageCanvas(blob) {
   } finally { URL.revokeObjectURL(url); }
 }
 
-async function pdfCanvases(blob, scale = 2) {
-  if (!pdfjs) { pdfjs = await import(/* @vite-ignore */ PDFJS); pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER; }
-  const doc = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+async function loadPdfjs() { if (!pdfjs) { pdfjs = await import(/* @vite-ignore */ PDFJS); pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER; } return pdfjs; }
+
+/** True if the PDF bytes contain an encryption dictionary (password-protected). */
+export async function isEncryptedPdf(blob) {
+  const head = new TextDecoder('latin1').decode(await blob.slice(0, 65536).arrayBuffer());
+  const tail = new TextDecoder('latin1').decode(await blob.slice(Math.max(0, blob.size - 131072)).arrayBuffer());
+  return /\/Encrypt\s/.test(head) || /\/Encrypt\s/.test(tail);
+}
+
+/** Does this password open the PDF? */
+export async function tryPdfPassword(blob, password) {
+  await loadPdfjs();
+  try { const d = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), password }).promise; await d.destroy(); return true; }
+  catch (e) { if (e?.name === 'PasswordException') return false; throw e; }
+}
+
+export async function pdfCanvases(blob, scale = 2, password, maxPages = 20) {
+  await loadPdfjs();
+  let doc;
+  try { doc = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), password }).promise; }
+  catch (e) { if (e?.name === 'PasswordException') { const x = new Error(password ? 'Wrong password for this PDF' : 'This PDF is password-protected'); x.needPassword = true; throw x; } throw e; }
   const out = [];
-  for (let p = 1; p <= Math.min(doc.numPages, 20); p++) {
+  for (let p = 1; p <= Math.min(doc.numPages, maxPages); p++) {
     const page = await doc.getPage(p);
     const vp = page.getViewport({ scale });
     const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
@@ -56,8 +74,8 @@ async function smallJpeg(c, maxKB = 300) {
 }
 
 /** Turn any image/PDF into page canvases (used to merge several documents into one PDF). */
-export async function toPages(blob, name) {
-  if (isPdf(blob, name)) return pdfCanvases(blob, 2);
+export async function toPages(blob, name, password) {
+  if (isPdf(blob, name)) return pdfCanvases(blob, 2, password);
   if (isImg(blob, name)) return [await imageCanvas(blob)];
   throw new Error(name + ' cannot be merged (only PDFs and photos)');
 }
@@ -66,15 +84,15 @@ export async function toPages(blob, name) {
  * Returns an array of File objects ready to share.
  * PDF → JPG/PNG gives one image per page ("… p1.jpg", "… p2.jpg").
  */
-export async function convertForShare(blob, baseName, format, onStatus = () => {}) {
+export async function convertForShare(blob, baseName, format, onStatus = () => {}, password) {
   const origExt = (baseName.match(/\.[a-z0-9]+$/i) || [''])[0];
   const stem = baseName.replace(/\.[a-z0-9]+$/i, '');
   if (format === 'original') return [new File([blob], baseName, { type: blob.type || 'application/octet-stream' })];
-  if (format === 'pdf' && isPdf(blob, baseName)) return [new File([blob], stem + '.pdf', { type: 'application/pdf' })];
+  if (format === 'pdf' && isPdf(blob, baseName) && !password) return [new File([blob], stem + '.pdf', { type: 'application/pdf' })];
   if (!canConvert(blob, baseName)) throw new Error('This file type can only be shared as the original');
   onStatus(isPdf(blob, baseName) ? 'Opening PDF…' : 'Converting…');
-  const pages = isPdf(blob, baseName) ? await pdfCanvases(blob, format === 'jpg-small' ? 1.5 : 2.2) : [await imageCanvas(blob)];
-  if (format === 'pdf') return [new File([await pagesToPdf(pages)], stem + '.pdf', { type: 'application/pdf' })];
+  const pages = isPdf(blob, baseName) ? await pdfCanvases(blob, format === 'jpg-small' ? 1.5 : 2.2, password) : [await imageCanvas(blob)];
+  if (format === 'pdf') return [new File([await pagesToPdf(pages)], stem + (password ? ' (unlocked)' : '') + '.pdf', { type: 'application/pdf' })];
   const files = [];
   for (const [i, c] of pages.entries()) {
     onStatus(`Converting page ${i + 1} of ${pages.length}…`);

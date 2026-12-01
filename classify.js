@@ -208,7 +208,7 @@ export function classify(f, people = [], extra = {}) {
   for (const [re, t] of RULES) {
     if (re.test(nlow)) { type = t; break; }
   }
-  if (!type) for (const [re, t] of RULES) { if (re.test(target)) { type = t; break; } }
+  if (!type) for (const [re, t] of RULES) { if (re.test(target)) { type = t; r.typeFromFolder = true; break; } }
 
   // folder hints
   for (const [p, t] of extra.typeHints || []) { if (new RegExp(p, 'i').test(low)) { type = t; break; } }
