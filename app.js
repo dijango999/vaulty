@@ -997,6 +997,7 @@ route('photo', async () => {
 route('import', async () => {
   const src = LS.get('sourceFolder', vault.settings?.sourceFolder || CONFIG.defaultSourceFolder);
   app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">Import documents</h1></div>
+   ${vault.settings?.importedAt ? `<div class="note">✓ Your documents were already imported on ${fmtDate(vault.settings.importedAt.slice(0, 10))}. Running it again only copies files that are new in the old folder – nothing is copied twice.</div>` : ''}
    <div class="note teal">Vaulty <b>copies</b> your files into <b>OneDrive › Apps › Vaulty</b>, sorted by person and category. Your existing folder is only read – nothing in it is moved, renamed or changed.</div>
    ${mode() === 'member' ? '<div class="note">Import is done by the vault owner. You are using a shared vault.</div>' : `
    <div class="field"><label>Folder in your OneDrive to copy from</label><div class="row"><input id="srcF" class="grow" value="${esc(src)}" style="border:1px solid var(--line);background:var(--card);border-radius:12px;padding:11px 12px;font-size:16px;min-width:0"><button class="btn ghost" id="pickF">📁 Browse</button></div></div>
@@ -1092,6 +1093,7 @@ async function runImport(list, box) {
     }
   };
   await Promise.all([worker(), worker(), worker(), worker()]);
+  if (!stop) { vault.settings ||= {}; vault.settings.importedAt = new Date().toISOString(); }
   await save();
   box.innerHTML = `<div class="card" style="text-align:center"><div style="font-size:48px">${stop ? '⏸️' : '🎉'}</div><b>${stop ? 'Paused' : 'All done!'}</b><p class="muted">${done - failed} files copied into Apps › Vaulty${failed ? `, ${failed} failed (tap Scan again to retry)` : ''}. Your original folder is unchanged.</p><a class="btn" href="#/">Open my vault</a></div>`;
 }
@@ -1105,7 +1107,7 @@ route('more', async (sub) => {
   app.innerHTML = `<div class="top"><h1 class="grow">More</h1></div>
    <div class="card row">${avatar({ name: meInfo.displayName, color: '#0f766e' })}<div class="grow"><b>${esc(meInfo.displayName || '')}</b><div class="small muted">${esc(meInfo.mail || meInfo.userPrincipalName || '')} · ${mode() === 'member' ? 'Family member' : 'Vault owner'}</div></div></div>
    <h2>Vault</h2><div class="list">
-     <button class="folder" onclick="location.hash='#/import'"><span style="font-size:24px">📥</span><div class="grow"><b>Import from OneDrive</b><div class="small muted">Copy documents in (originals untouched)</div></div>›</button>
+     <button class="folder" onclick="location.hash='#/import'"><span style="font-size:24px">📥</span><div class="grow"><b>${vault.settings?.importedAt ? 'Import done ✓' : 'Import from OneDrive'}</b><div class="small muted">${vault.settings?.importedAt ? 'Done ' + fmtDate(vault.settings.importedAt.slice(0, 10)) + ' · run again only to pick up new files from the old folder' : 'One-time copy of your existing documents (originals untouched)'}</div></div>›</button>
      <button class="folder" onclick="location.hash='#/reminders'"><span style="font-size:24px">🔔</span><div class="grow"><b>Reminders</b><div class="small muted">Expiries, taxes, bills – add to calendar</div></div>›</button>
      <button class="folder" onclick="location.hash='#/more/family'"><span style="font-size:24px">👨‍👩‍👧‍👦</span><div class="grow"><b>Family members</b><div class="small muted">${vault.people.length} people · names, relations, nicknames</div></div>›</button>
      <button class="folder" id="shareV"><span style="font-size:24px">🤝</span><div class="grow"><b>Share with my wife / family</b><div class="small muted">Use Vaulty on another phone</div></div>›</button>
