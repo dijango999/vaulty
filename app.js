@@ -1009,16 +1009,19 @@ route('import', async () => {
    ${vault.settings?.importedAt ? `<div class="note">✓ Your documents were already imported on ${fmtDate(vault.settings.importedAt.slice(0, 10))}. Running it again only copies files that are new in the old folder – nothing is copied twice.</div>` : ''}
    <div class="note teal">Vaulty <b>copies</b> your files into <b>OneDrive › Apps › Vaulty</b>, sorted by person and category. Your existing folder is only read – nothing in it is moved, renamed or changed.</div>
    ${mode() === 'member' ? '<div class="note">Import is done by the vault owner. You are using a shared vault.</div>' : `
-   <div class="field"><label>Folder in your OneDrive to copy from</label><div class="row"><input id="srcF" class="grow" value="${esc(src)}" style="border:1px solid var(--line);background:var(--card);border-radius:12px;padding:11px 12px;font-size:16px;min-width:0"><button class="btn ghost" id="pickF">📁 Browse</button></div></div>
+   <div class="field"><label>Folder in your OneDrive to copy from</label>
+     <button class="folder" id="pickF"><span style="font-size:26px">📁</span><div class="grow"><b id="srcName">${esc(src.split('/').pop() || 'OneDrive')}</b><div class="small muted" id="srcPath">${esc(src ? 'OneDrive › ' + src.split('/').join(' › ') : 'Tap to choose')}</div></div><span class="small" style="color:var(--pri);font-weight:700">Change ›</span></button>
+     <input id="srcF" type="hidden" value="${esc(src)}"></div>
    <button class="btn block" id="scan">🔍 Scan folder</button><div id="imp" style="margin-top:14px"></div>`}`;
   const b = $('#scan'); if (!b) return;
-  $('#pickF').onclick = () => pickFolder($('#srcF').value.trim(), (p) => { $('#srcF').value = p; LS.set('sourceFolder', p); });
+  const showSrc = (p) => { $('#srcF').value = p; $('#srcName').textContent = p.split('/').pop() || 'OneDrive'; $('#srcPath').textContent = 'OneDrive › ' + (p ? p.split('/').join(' › ') : '(everything)'); };
+  $('#pickF').onclick = () => pickFolder($('#srcF').value.trim(), (p) => { showSrc(p); LS.set('sourceFolder', p); $('#imp').innerHTML = ''; });
   b.onclick = async () => {
     const box = $('#imp'); b.disabled = true;
     let path = $('#srcF').value.trim().replace(/^\/+|\/+$/g, '');
     try {
       box.innerHTML = '<span class="spin"></span> Finding folder…';
-      path = await OD.resolveSourcePath(path); $('#srcF').value = path; LS.set('sourceFolder', path);
+      path = await OD.resolveSourcePath(path); showSrc(path); LS.set('sourceFolder', path);
       const files = await OD.scanSource(path, (n) => (box.innerHTML = `<span class="spin"></span> Found ${n} files…`));
       const dups = findDuplicates(files);
       const already = new Set(vault.docs.map((d) => d.source?.id).filter(Boolean));
@@ -1042,7 +1045,7 @@ route('import', async () => {
         $('#go').onclick = () => runImport(list, box);
       };
       sum();
-    } catch (e) { box.innerHTML = `<div class="note">Could not read that folder: ${esc(e.message)}<br>Check the path – it is the folder path inside your OneDrive, e.g. <code>Documents/My Docs</code>.</div>`; }
+    } catch (e) { box.innerHTML = `<div class="note">Could not open that folder: ${esc(e.message)}<br>Tap the folder above to choose it.</div>`; if (e.status === 404) pickFolder('', (p) => { showSrc(p); LS.set('sourceFolder', p); box.innerHTML = ''; }); }
     b.disabled = false;
   };
 });
