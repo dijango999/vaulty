@@ -222,6 +222,18 @@ async function ensureFolderUncached(relPath) {
   return parent;
 }
 
+// ---------- AI settings file (Apps/Vaulty/ai.json) – shared by every device on this vault ----------
+export async function loadAiConfig() {
+  try {
+    const it = await itemByPath('ai.json');
+    const r = await fetch(it['@microsoft.graph.downloadUrl']);
+    return await r.json();
+  } catch (e) { if (e.status === 404) return null; throw e; }
+}
+export async function saveAiConfig(cfg) {
+  return upload('ai.json', new Blob([JSON.stringify({ ...cfg, savedAt: new Date().toISOString() })], { type: 'application/json' }), { conflict: 'replace' });
+}
+
 // ---------- vault.json (the index) ----------
 export async function loadVault() {
   try {

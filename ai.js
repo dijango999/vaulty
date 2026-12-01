@@ -24,7 +24,7 @@ async function call(parts, { json = true, system, temperature = 0.2 } = {}) {
   const j = await r.json();
   if (!r.ok) {
     const msg = j.error?.message || 'AI error';
-    if (r.status === 404) throw new Error(`AI model "${aiModel()}" not found. Open More → AI and tap "Find model".`);
+    if (r.status === 404) throw new Error(`AI model "${aiModel()}" not found. Reconnect AI in More.`);
     if (r.status === 429) throw new Error('Free AI limit reached for now – try again in a minute.');
     throw new Error(msg);
   }

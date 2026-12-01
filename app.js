@@ -1758,7 +1758,7 @@ route('ask', async () => {
         let res = localSearch(text);
         if (res.askRelation) { slot.text = '…'; draw(); if (await askWho(res.askRelation)) res = localSearch(text); }
         res = res.slice(0, 6);
-        slot.text = res.length ? (res.length === 1 ? 'Here it is:' : `Found ${res.length}:`) : 'I couldn\'t find that. Try different words, or turn on free AI in More → AI for smarter answers.';
+        slot.text = res.length ? (res.length === 1 ? 'Here it is:' : `Found ${res.length}:`) : 'I couldn\'t find that. Try different words, or connect free AI in More for smarter answers.';
         slot.docs = res.map((d) => d.id);
       }
     } catch (e) {
@@ -2079,13 +2079,12 @@ route('more', async (sub) => {
    </div>
    <h2>Free AI (Google Gemini)</h2>
    <div class="card">
-     <p class="small muted" style="margin-top:0">Makes chat smarter (Malayalam too) and can read scans to fill expiry dates. Get a free key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</p>
-     <div class="field"><label>API key</label><input id="gk" type="password" value="${esc(AI.aiKey())}" placeholder="AIza…" autocomplete="off"></div>
-     <div class="row"><div class="field grow"><label>Model</label><input id="gm" value="${esc(AI.aiModel())}"></div><button class="btn ghost" id="fm" style="margin-top:8px">Find model</button></div>
-     <label class="row small" style="margin:6px 0"><input type="checkbox" id="ar" ${LS.get('aiRead', false) ? 'checked' : ''}> Allow “Read with AI” on documents</label>
+     ${AI.aiEnabled() ? `<div class="row"><span style="font-size:26px">✅</span><div class="grow"><b>AI connected</b><div class="small muted">Key kept in your OneDrive › Apps › Vaulty – works automatically on every device using this vault</div></div></div>`
+       : mode() === 'owner' ? `<div class="row"><span style="font-size:26px">🔌</span><div class="grow"><b>AI not connected</b><div class="small muted">Copy your Gemini key, then tap Connect – it's saved once in OneDrive for all your devices</div></div></div><button class="btn block" id="aiConnect" style="margin-top:10px">Connect AI from clipboard</button>`
+       : `<div class="row"><span style="font-size:26px">🔌</span><div class="grow"><b>AI not connected yet</b><div class="small muted">The vault owner connects it once – then it works here too</div></div></div>`}
+     <label class="row small" style="margin:12px 0 6px"><input type="checkbox" id="ar" ${LS.get('aiRead', false) ? 'checked' : ''}> Allow “Read with AI” on documents</label>
      <div class="note small">Chat only sends the <b>list</b> of document names – never the files. “Read with AI” sends the one document you choose to Google. On the free tier Google may use requests to improve its products, so leave it off for anything you consider sensitive; documents marked 🔒 Private are never sent.</div>
      <div class="field"><label>Voice input language</label><select id="vl"><option value="ml-IN" ${LS.get('voiceLang', 'ml-IN') === 'ml-IN' ? 'selected' : ''}>മലയാളം</option><option value="en-IN" ${LS.get('voiceLang') === 'en-IN' ? 'selected' : ''}>English</option></select></div>
-     <button class="btn block" id="gs">Save AI settings</button>
    </div>
    <h2>Appearance</h2><div class="seg" id="themeSeg"><button data-th="dark" class="${LS.get('theme', 'dark') === 'dark' ? 'on' : ''}">🌙 Dark</button><button data-th="light" class="${LS.get('theme') === 'light' ? 'on' : ''}">☀️ Light</button></div>
    <h2>Security</h2><div class="list">
@@ -2095,8 +2094,20 @@ route('more', async (sub) => {
      <button class="folder" id="empty"><span style="font-size:24px">🧹</span><div class="grow"><b style="color:var(--red)">Empty Vaulty (start over)</b><div class="small muted">Delete everything in Apps › Vaulty – originals stay safe</div></div>›</button>
    </div>
    <p class="tiny muted" style="text-align:center;margin-top:24px">Vaulty · your files stay in your own OneDrive</p>`;
-  $('#gs').onclick = () => { LS.set('geminiKey', $('#gk').value.trim()); LS.set('geminiModel', $('#gm').value.trim() || CONFIG.geminiModel); LS.set('aiRead', $('#ar').checked); LS.set('voiceLang', $('#vl').value); toast('Saved ✔︎'); };
-  $('#fm').onclick = async () => { try { const r = await AI.findModel($('#gk').value.trim()); $('#gm').value = r.pick; toast('Using ' + r.pick); } catch (e) { toast(e.message); } };
+  $('#ar').onchange = (e) => { LS.set('aiRead', e.target.checked); toast('Saved ✔︎'); };
+  $('#vl').onchange = (e) => { LS.set('voiceLang', e.target.value); toast('Saved ✔︎'); };
+  const aic = $('#aiConnect'); if (aic) aic.onclick = async () => {
+    let key = '';
+    try { key = (await navigator.clipboard.readText()).trim(); } catch { return toast('Allow Vaulty to read the clipboard, then try again'); }
+    if (!/^AIza[\w-]{30,}$/.test(key)) return toast('No Gemini key on the clipboard – copy it from AI Studio first');
+    aic.disabled = true; aic.textContent = 'Connecting…';
+    try {
+      const { pick } = await AI.findModel(key);
+      await OD.saveAiConfig({ key, model: pick });
+      LS.set('geminiKey', key); LS.set('geminiModel', pick);
+      toast('✨ AI connected on all your devices'); render();
+    } catch (e) { toast('Could not connect: ' + e.message); aic.disabled = false; aic.textContent = 'Connect AI from clipboard'; }
+  };
   app.querySelectorAll('#themeSeg [data-th]').forEach((b) => (b.onclick = () => { LS.set('theme', b.dataset.th); document.documentElement.classList.toggle('light', b.dataset.th === 'light'); app.querySelectorAll('#themeSeg button').forEach((x) => x.classList.toggle('on', x === b)); }));
   $('#out').onclick = () => { if (confirm('Sign out of Vaulty on this device?')) OD.signOut(); };
   $('#exp').onclick = () => {
@@ -2240,6 +2251,13 @@ async function firstVault() {
   });
 }
 
+/** AI key lives in OneDrive (Apps/Vaulty/ai.json) so every device just works. */
+async function syncAiConfig() {
+  const cfg = await OD.loadAiConfig();
+  if (cfg?.key) { LS.set('geminiKey', cfg.key); if (cfg.model) LS.set('geminiModel', cfg.model); return; }
+  if (cfg === null && LS.get('geminiKey') && mode() === 'owner') await OD.saveAiConfig({ key: LS.get('geminiKey'), model: LS.get('geminiModel') }); // move an old on-device key into OneDrive
+  else if (cfg && !cfg.key) LS.del('geminiKey');
+}
 async function boot() {
   lockIfNeeded();
   let signedIn = false;
@@ -2257,6 +2275,7 @@ async function boot() {
     if (!location.hash && vault.docs.length === 0 && mode() === 'owner') location.hash = '#/import';
     render();
     checkSharedInbox().catch(() => {});
+    syncAiConfig().catch(() => {});
     if ((vault.pending || []).length) finishPending(() => {}, 3).then(() => { if (!vault.pending.length) { (vault.settings ||= {}).importedAt ||= new Date().toISOString(); save(`Import finished – ${vault.docs.length} documents 🎉`); } render(); }).catch(() => {});
     setTimeout(remindOnOpen, 800);
     if (LS.get('readingActive') && mode() === 'owner') setTimeout(() => readAllContents(false, true), 2500);
