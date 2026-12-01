@@ -736,6 +736,16 @@ async function shareBag() {
 }
 
 // ---------------------------------------------------------------- HOME
+const CARD_GRAD = { passport: 'g1', emirates_id: 'g2', visa: 'g3', driving_license: 'g4', aadhaar: 'g6', pan: 'g5' };
+function vcard(d) {
+  const s = stat(d), n = daysLeft(d);
+  const no = d.number && !d.private ? '•••• ' + esc(d.number.replace(/\W/g, '').slice(-4)) : '';
+  const st = s === 'expired' ? 'Expired' : s === 'expiring' ? (n != null ? n + ' days left' : 'Expiring') : '';
+  return `<button class="vcard ${CARD_GRAD[d.type] || 'g1'}" data-doc="${esc(d.id)}">${st ? `<span class="st">${st}</span>` : ''}
+    <span class="ty">${esc(TYPES[d.type]?.label || 'Document')}</span>
+    <span class="nm">${d.expiryDate ? 'Exp ' + esc(fmtDate(d.expiryDate)) : esc(d.year || d.title)}</span>
+    <span class="ft"><span class="no">${no || esc((person(d.personId)?.name || '').split(' ')[0])}</span><span class="fl">${flagOf(d.country) || ''}</span></span></button>`;
+}
 route('home', async () => {
   const me = self();
   const hr = new Date().getHours();
@@ -751,12 +761,17 @@ route('home', async () => {
   const recent = [...vault.docs].sort((a, b) => (b.added || '').localeCompare(a.added || '')).slice(0, 5);
 
   app.innerHTML = `
-  <div class="top"><div class="logo">V</div><div class="grow"><div class="muted small">${greet}${me ? ', ' + esc(me.name.split(' ')[0]) : ''} 👋</div><b style="font-size:20px">Vaulty</b></div>
-    <button class="iconbtn" id="refBtn" title="Refresh">🔄</button>
-    <button class="iconbtn" onclick="location.hash='#/reminders'" title="Reminders" style="position:relative">🔔${upcoming(30).length ? `<span style="position:absolute;top:-4px;right:-4px;background:var(--red);color:#fff;border-radius:9px;font-size:11px;padding:1px 6px;font-weight:800">${upcoming(30).length}</span>` : ''}</button>
-    <button class="iconbtn" id="addBtn" title="Add document">＋</button></div>
-  <div class="search"><span>🔎</span><input id="q" placeholder="Search… passport, ആധാർ, car insurance" enterkeyhint="search"></div>
+  <div class="hello">${me ? `<button class="person" style="width:auto" onclick="location.hash='#/browse/person/${esc(me.id)}'">${avatar(me)}</button>` : '<div class="logo">V</div>'}<div class="grow"><div class="w">${greet},</div><b>${me ? esc(me.name.split(' (')[0]) : 'Vaulty'}</b></div>
+    <button class="iconbtn" id="refBtn" title="Refresh"><svg viewBox="0 0 24 24" class="ico"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg></button>
+    <button class="iconbtn" onclick="location.hash='#/reminders'" title="Reminders" style="position:relative"><svg viewBox="0 0 24 24" class="ico"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg>${upcoming(30).length ? `<span style="position:absolute;top:2px;right:2px;background:var(--red);color:#fff;border-radius:9px;font-size:10.5px;padding:0 5px;font-weight:800;line-height:16px">${upcoming(30).length}</span>` : ''}</button></div>
+  <div class="balance"><div><div class="k">Your vault</div><div class="v">${vault.docs.filter((d) => stat(d) !== 'old').length.toLocaleString()}<span style="font-size:17px;font-weight:600;color:var(--muted);letter-spacing:0"> documents</span></div><div class="k" style="margin-top:2px">${attention.length ? `<span style="color:var(--amber)">● ${attention.length} need attention</span>` : '<span style="color:#34c759">●</span> All up to date'}</div></div>
+    <button class="addm" id="addBtn"><i>+</i>Add document</button></div>
+  <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" placeholder="Search… passport, ആധാർ, car insurance" enterkeyhint="search"></div>
   <div id="sres"></div>
+  ${quick.length ? `<h2>Your cards <button class="pill" onclick="location.hash='#/browse/person/${esc(me.id)}'">All mine ›</button></h2><div class="vcards">${quick.map(vcard).join('')}</div>` : ''}
+  <h2>Family</h2>
+  <div class="people"><button class="person add" onclick="location.hash='#/more/family'"><div class="av">+</div><span>Add</span></button>${vault.people.map((p) => `<button class="person" onclick="location.hash='#/browse/person/${esc(p.id)}'">${avatar(p)}<span>${esc(p.name.split(' (')[0].split(' ')[0])}</span></button>`).join('')}
+    <button class="person" onclick="location.hash='#/browse/person/_none'"><div class="av" style="background:#94a3b8">🏠</div><span>Household</span></button></div>
   ${(() => { const total = vault.docs.filter((d) => (isImg(d.name) || isPdf(d.name)) && !['photo', 'vehicle_photo'].includes(d.type)).length, read = vault.docs.filter((d) => d.content).length; return total > 10 && read < total * 0.5 ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" id="homeRead"><b>📖 Let Vaulty read inside your documents</b><span class="small">${total - read} not read yet – it recognises type, owner and expiry from the content, privately on this device</span></button>` : ''; })()}
   ${(() => { const g = vault.docs.filter((d) => GENERIC_TITLE.test(d.title) || /^[A-Z0-9 _-]{10,}$/.test(d.title)).length; return g > 5 ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" id="homeRescan"><b>🔍 ${g} documents have unclear names</b><span class="small">Tap to re-scan and fix names & folders</span></button>` : ''; })()}
   ${(() => { const hh = vault.docs.filter((d) => !d.personId).length; return vault.docs.length > 20 && hh / vault.docs.length > 0.6 ? `<button class="alert amber" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/more/family'"><b>👨‍👩‍👧‍👦 ${hh} documents aren't linked to a person yet</b><span class="small">Add your family (or load the setup file), then Vaulty sorts them</span></button>` : ''; })()}
@@ -766,10 +781,6 @@ route('home', async () => {
   ${vault.docs.length === 0 ? `<div class="card" style="margin-top:14px"><b>Let's fill your vault 📥</b><p class="small muted">Copy your existing OneDrive documents into Vaulty. Your original folder stays exactly as it is.</p><a class="btn" href="#/import">Import my documents</a></div>` : ''}
   ${(() => { const up = upcoming(60); return up.length || noExpiry ? `<h2>Coming up <small onclick="location.hash='#/reminders'">All reminders ›</small></h2><div class="list">${up.slice(0, 5).map(upRow).join('')}</div>
     ${noExpiry ? `<button class="alert teal" style="width:100%;margin-top:8px" onclick="location.hash='#/browse/expiry'"><b>${noExpiry} key documents have no expiry date</b><span class="small">Add them so Vaulty can remind you</span></button>` : ''}` : `<h2>Coming up <small onclick="location.hash='#/reminders'">Reminders ›</small></h2><p class="small muted">No expiries or taxes due in the next 60 days 🎉</p>`; })()}
-  ${quick.length ? `<h2>My essentials</h2><div class="list">${quick.map((d) => docRow(d)).join('')}</div>` : ''}
-  <h2>Family</h2>
-  <div class="people">${vault.people.map((p) => `<button class="person" onclick="location.hash='#/browse/person/${esc(p.id)}'">${avatar(p)}<span>${esc(p.name.split(' (')[0].split(' ')[0])}</span></button>`).join('')}
-    <button class="person" onclick="location.hash='#/browse/person/_none'"><div class="av" style="background:#94a3b8">🏠</div><span>Household</span></button></div>
   <h2>Categories</h2>
   <div class="grid">${CATEGORIES.filter((c) => counts[c.id]).map((c) => `<button class="cat" onclick="location.hash='#/browse/cat/${c.id}'"><span class="ic">${c.icon}</span><b>${esc(catLabel(c.id))}</b><span class="ml">${esc(c.ml)}</span><span class="n">${counts[c.id]} files</span></button>`).join('')}</div>
   ${recent.length ? `<h2>Recently added</h2><div class="list">${recent.map((d) => docRow(d)).join('')}</div>` : ''}
@@ -2044,6 +2055,7 @@ route('more', async (sub) => {
      <div class="field"><label>Voice input language</label><select id="vl"><option value="ml-IN" ${LS.get('voiceLang', 'ml-IN') === 'ml-IN' ? 'selected' : ''}>മലയാളം</option><option value="en-IN" ${LS.get('voiceLang') === 'en-IN' ? 'selected' : ''}>English</option></select></div>
      <button class="btn block" id="gs">Save AI settings</button>
    </div>
+   <h2>Appearance</h2><div class="seg" id="themeSeg"><button data-th="dark" class="${LS.get('theme', 'dark') === 'dark' ? 'on' : ''}">🌙 Dark</button><button data-th="light" class="${LS.get('theme') === 'light' ? 'on' : ''}">☀️ Light</button></div>
    <h2>Security</h2><div class="list">
      <button class="folder" id="pinB"><span style="font-size:24px">🔐</span><div class="grow"><b>${LS.get('pin') ? 'Change / remove PIN' : 'Set an app PIN'}</b><div class="small muted">Lock Vaulty when you leave it</div></div>›</button>
      <button class="folder" id="upd"><span style="font-size:24px">⬆️</span><div class="grow"><b>Update the app</b><div class="small muted">Load the newest version of Vaulty</div></div>›</button>
@@ -2053,6 +2065,7 @@ route('more', async (sub) => {
    <p class="tiny muted" style="text-align:center;margin-top:24px">Vaulty · your files stay in your own OneDrive</p>`;
   $('#gs').onclick = () => { LS.set('geminiKey', $('#gk').value.trim()); LS.set('geminiModel', $('#gm').value.trim() || CONFIG.geminiModel); LS.set('aiRead', $('#ar').checked); LS.set('voiceLang', $('#vl').value); toast('Saved ✔︎'); };
   $('#fm').onclick = async () => { try { const r = await AI.findModel($('#gk').value.trim()); $('#gm').value = r.pick; toast('Using ' + r.pick); } catch (e) { toast(e.message); } };
+  app.querySelectorAll('#themeSeg [data-th]').forEach((b) => (b.onclick = () => { LS.set('theme', b.dataset.th); document.documentElement.classList.toggle('light', b.dataset.th === 'light'); app.querySelectorAll('#themeSeg button').forEach((x) => x.classList.toggle('on', x === b)); }));
   $('#out').onclick = () => { if (confirm('Sign out of Vaulty on this device?')) OD.signOut(); };
   $('#exp').onclick = () => {
     const rows = [['Title', 'Person', 'Type', 'Category', 'Country', 'Number', 'Issued', 'Expiry', 'Status', 'Vehicle', 'File']].concat(vault.docs.map((d) => [d.title, person(d.personId)?.name || 'Household', TYPES[d.type]?.label, catLabel(d.category), d.country, d.private ? '' : d.number, d.issueDate, d.expiryDate, stat(d), d.vehicle, d.path]));
