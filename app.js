@@ -521,10 +521,13 @@ function readBar() {
   let el = document.getElementById('readbar');
   if (!reading.on) { el?.remove(); return; }
   if (!el) { el = document.createElement('div'); el.id = 'readbar'; el.className = 'readbar'; document.body.appendChild(el); }
+  el.classList.toggle('mini', !!LS.get('readbarMini'));
   const eta = reading.n ? Math.round(((Date.now() - reading.t0) / reading.n) * (reading.total - reading.n) / 60000) : null;
   el.innerHTML = `<div class="rb-ring" style="--p:${Math.round(reading.n / Math.max(1, reading.total) * 100)}"><span>📖</span></div>
     <div class="grow" style="min-width:0"><b>Reading ${reading.n} / ${reading.total}</b><div class="tiny" style="opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${reading.stop ? 'Pausing…' : `${reading.changed} improved${eta ? ' · ~' + eta + ' min left' : ''} · screen stays on`}</div></div>
-    <button class="bag-clear" id="rb_stop" title="Pause">⏸</button>`;
+    <button class="bag-clear" id="rb_min" title="Minimise">⌄</button><button class="bag-clear" id="rb_stop" title="Pause">⏸</button>`;
+  el.querySelector('#rb_min').onclick = (e) => { e.stopPropagation(); LS.set('readbarMini', true); readBar(); };
+  el.querySelector('.rb-ring').onclick = () => { if (LS.get('readbarMini')) { LS.set('readbarMini', false); readBar(); } };
   el.querySelector('#rb_stop').onclick = () => { reading.stop = true; LS.set('readingActive', false); readBar(); };
 }
 /** Read every document's contents (resumable, runs in the background of the app). Renames/moves files whose owner or type changed. */
