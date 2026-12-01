@@ -6,7 +6,7 @@ import * as PH from './photo.js';
 import { openScanner } from './scanner.js';
 import { FORMATS, convertForShare, canConvert, toPages, isEncryptedPdf, tryPdfPassword, pdfCanvases } from './convert.js';
 import { pagesToPdf } from './scanner.js';
-import { CATEGORIES, CAT, TYPES, classify, findDuplicates, markLatest, statusOf, daysLeft, SYNONYMS, RELATION_WORDS, normalize, niceTitle, numberSeries, propertyOf, duplicateGroups } from './classify.js';
+import { CATEGORIES, CAT, TYPES, classify, findDuplicates, markLatest, statusOf, daysLeft, SYNONYMS, RELATION_WORDS, normalize, niceTitle, numberSeries, propertyOf, duplicateGroups, detectPerson } from './classify.js';
 
 // ---------------------------------------------------------------- helpers
 const $ = (s, el = document) => el.querySelector(s);
@@ -26,6 +26,9 @@ let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
 
+/** Category / group names you renamed yourself. */
+const catLabel = (id) => vault?.settings?.labels?.[id] || CAT[id]?.label || 'Other';
+const groupLabel = (name) => (name && vault?.settings?.groupNames?.[name]) || name;
 function person(id) { return vault?.people.find((p) => p.id === id); }
 function initials(n) { return (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase(); }
 function avatar(p, sm) { return `<div class="av${sm ? ' sm' : ''}" style="background:${esc(p?.color || '#94a3b8')}">${esc(initials(p?.name || 'Family'))}</div>`; }
@@ -90,9 +93,9 @@ const io = 'IntersectionObserver' in window ? new IntersectionObserver((ents) =>
 function lazyThumbs(root) { root.querySelectorAll('[data-thumb]').forEach((el) => { if (!el.dataset.thumb) return; if (!(isImg(el.dataset.name) || isPdf(el.dataset.name))) return; io ? io.observe(el) : loadThumb(el); }); }
 async function loadThumb(el) {
   const id = el.dataset.thumb;
-  if (!thumbCache.has(id)) thumbCache.set(id, OD.thumbnail(id));
+  if (!thumbCache.has(id)) thumbCache.set(id, el.closest('.tile') ? OD.largeImageUrl(id).then((u) => u || OD.thumbnail(id)) : OD.thumbnail(id));
   const url = await thumbCache.get(id);
-  if (url) el.innerHTML = `<img src="${esc(url)}" alt="" loading="lazy">`;
+  if (url) { const pick = el.querySelector('.tile-pick'); el.innerHTML = `<img src="${esc(url)}" alt="" loading="lazy">`; if (pick) el.appendChild(pick); }
 }
 
 // ---------------------------------------------------------------- sharing / download
@@ -239,7 +242,7 @@ function sortHelper(rows, { title, canSkip, onDone }) {
         <div class="row"><div class="thumb" data-th="${esc(r.id)}">📄</div><div class="grow"><b class="small" style="word-break:break-word">${esc(r.title)}</b><div class="tiny muted" style="word-break:break-all">${esc(r.sub)}</div></div></div>
         <div class="row" style="margin-top:8px;gap:6px">
           <select data-k="personId" style="flex:1;min-width:0;padding:9px;border-radius:11px;border:1px solid var(--line);background:var(--card)"><option value="">🏠 Household</option>${vault.people.map((p) => `<option value="${esc(p.id)}" ${p.id === r.personId ? 'selected' : ''}>${esc(p.name.split(' (')[0])}</option>`).join('')}</select>
-          <select data-k="category" style="flex:1;min-width:0;padding:9px;border-radius:11px;border:1px solid var(--line);background:var(--card)">${CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === r.category ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}</select>
+          <select data-k="category" style="flex:1;min-width:0;padding:9px;border-radius:11px;border:1px solid var(--line);background:var(--card)">${CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === r.category ? 'selected' : ''}>${c.icon} ${esc(catLabel(c.id))}</option>`).join('')}</select>
           ${canSkip ? `<button class="chip ${r.skip ? 'on' : ''}" data-skip>${r.skip ? 'Skipped' : 'Skip'}</button>` : ''}
         </div></div>`).join('')}</div>
       <div class="btns" style="margin-top:12px">${page > 0 ? '<button class="btn light" id="sh_prev">‹ Back</button>' : ''}${(page + 1) * PER < rows.length ? '<button class="btn grow" id="sh_next">Next ›</button>' : '<button class="btn grow" id="sh_done">Done ✓</button>'}</div>`;
@@ -356,6 +359,131 @@ route('dupes', async () => {
   }));
 });
 
+
+// ---------------------------------------------------------------- MATCH DOCUMENTS TO PEOPLE
+/** Merge a family setup file into the current members (keeps members you created, matched by first name). */
+function mergeSetup(setup) {
+  const first = (n) => normalize((n || '').split(' (')[0]).split(' ')[0];
+  for (const sp of setup.people || []) {
+    const ex = vault.people.find((p) => p.id === sp.id || first(p.name) === first(sp.name) || (sp.relation === 'self' && p.relation === 'self'));
+    if (ex) { ex.aliases = [...new Set([...(ex.aliases || []), ...(sp.aliases || [])])]; ex.relation ||= sp.relation; if (!ex.color || ex.color === '#94a3b8') ex.color = sp.color; if (ex.name === 'Me' || ex.name.split(' ').length < sp.name.split(' ').length) ex.name = sp.name; }
+    else vault.people.push({ ...sp });
+  }
+  vault.settings ||= {};
+  if (setup.rules) vault.settings.rules = { ...(vault.settings.rules || {}), ...setup.rules };
+  if (setup.sourceFolder) { vault.settings.sourceFolder = setup.sourceFolder; LS.set('sourceFolder', setup.sourceFolder); }
+}
+
+/** Re-read every document's original file & folder name and put it with the right person (moves the file too). */
+async function rematchPeople() {
+  const changes = [];
+  for (const d of vault.docs) {
+    if (d.personLocked) continue;
+    const path = d.source?.path || d.path || d.name;
+    const pid = detectPerson(path, vault.people) || null;
+    const personal = !['vehicle', 'property', 'purchases', 'travel', 'finance'].includes(d.category) || ['passport', 'emirates_id', 'visa', 'driving_license', 'aadhaar', 'pan', 'bank_statement', 'salary_certificate'].includes(d.type);
+    const want = pid && personal ? pid : d.category === 'vehicle' || d.category === 'property' ? (pid && personal ? pid : null) : pid;
+    if ((want || null) !== (d.personId || null)) changes.push({ d, pid: want });
+  }
+  if (!changes.length) return toast('Everyone already has their documents ✔︎');
+  const counts = {};
+  changes.forEach((c) => { const n = person(c.pid)?.name || 'Household'; counts[n] = (counts[n] || 0) + 1; });
+  const s = sheet(`<b style="font-size:19px">Match documents to people</b><p class="small muted">${changes.length} documents will move to their owner's folder (and get clearer names):</p>
+    <table class="mini">${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</table>
+    <div class="progress" style="margin:12px 0;display:none" id="rm_p"><i style="width:0"></i></div>
+    <button class="btn block" id="rm_go">Move ${changes.length} documents</button>`);
+  s.querySelector('#rm_go').onclick = async (e) => {
+    e.target.disabled = true; s.querySelector('#rm_p').style.display = 'block';
+    let n = 0; const q = [...changes];
+    const work = async () => {
+      while (q.length) {
+        const { d, pid } = q.shift();
+        d.personId = pid; d.updated = new Date().toISOString(); d.unsure = d.unsure && !pid ? d.unsure : false;
+        if (!d.titleLocked) d.title = titleFor(d.source?.path || d.name, { ...d, vehicle: d.vehicle }, pid);
+        try {
+          const it = await OD.relocate(d.itemId, folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' || d.old }, pid), d.titleLocked ? undefined : safeName(d.title) + extOf(d.name));
+          d.name = it.name;
+        } catch (err) { console.warn(err); }
+        n++; s.querySelector('#rm_p i').style.width = Math.round(n / changes.length * 100) + '%'; e.target.textContent = `Moving ${n} / ${changes.length}…`;
+        if (n % 40 === 0) await save();
+      }
+    };
+    await Promise.all([work(), work(), work(), work()]);
+    await save('Documents matched to people 👨‍👩‍👧‍👦'); s.close(); render();
+  };
+}
+
+
+/** Delete documents from Vaulty (copies go to the OneDrive recycle bin; your original folder is untouched). */
+async function deleteDocs(docs) {
+  if (!docs.length) return false;
+  const msg = docs.length === 1 ? `Delete "${docs[0].title}"?` : `Delete ${docs.length} documents?`;
+  if (!confirm(`${msg}\n\nThey go to your OneDrive recycle bin (you can restore them from there for a while). Your original OneDrive folder is not touched.`)) return false;
+  let n = 0;
+  for (const d of docs) {
+    try { if (d.itemId) await OD.deleteItem(d.itemId); } catch (e) { if (e.status !== 404) { toast(`Could not delete ${d.title}: ${e.message}`); continue; } }
+    vault.docs = vault.docs.filter((x) => x.id !== d.id); (vault.deleted ||= []).push(d.id); bag.delete(d.id); n++;
+  }
+  LS.set('bag', [...bag]);
+  await save(`${n} deleted 🗑`); render();
+  return true;
+}
+
+
+// ---------------------------------------------------------------- RENAME categories, properties, vehicles
+/** Rename every vault folder called `oldName` (any depth under files/) to `newName`. */
+async function renameFolders(oldName, newName, onTick = () => {}) {
+  let n = 0;
+  const walk = async (itemId, depth) => {
+    const kids = await OD.listChildren(itemId);
+    for (const k of kids) {
+      if (!k.folder) continue;
+      if (k.name.toLowerCase() === safeName(oldName).toLowerCase()) {
+        try { await OD.patchItem(k.id, { name: safeName(newName) }); n++; onTick(n); } catch (e) { if (e.status === 409) toast(`A folder called ${newName} already exists in one place – left it as is`); }
+      } else if (depth < 4) await walk(k.id, depth + 1);
+    }
+  };
+  try { const files = await OD.itemByPath('files'); await walk(files.id, 0); } catch (e) { if (e.status !== 404) throw e; }
+  return n;
+}
+
+async function renameCategory(cid) {
+  const old = catLabel(cid);
+  const nw = prompt(`Rename category "${old}" to:`, old);
+  if (!nw || nw.trim() === old) return;
+  const t = toastLoading(`Renaming folders to “${nw.trim()}”…`);
+  try {
+    const n = await renameFolders(old, nw.trim());
+    vault.settings ||= {}; (vault.settings.labels ||= {})[cid] = nw.trim();
+    for (const d of vault.docs) if (d.category === cid && d.path) d.path = d.path.replace('/' + safeName(old) + '/', '/' + safeName(nw.trim()) + '/');
+    await save(`Renamed – ${n} folder${n === 1 ? '' : 's'} updated ✔︎`);
+  } catch (e) { toast(e.message); }
+  t.remove(); render();
+}
+
+/** Rename a property (e.g. "Kozhikode Shop") or a vehicle – updates its folder and the document names. */
+async function renameGroup(kind, old) {
+  const nw = (prompt(`Rename "${old}" to:`, old) || '').trim();
+  if (!nw || nw === old) return null;
+  const docs = vault.docs.filter((d) => (kind === 'vehicle' ? d.vehicle : d.property) === old);
+  const t = toastLoading(`Renaming ${docs.length} documents…`);
+  try {
+    await renameFolders(old, nw);
+    for (const d of docs) {
+      if (kind === 'vehicle') d.vehicle = nw; else d.property = nw;
+      if (d.path) d.path = d.path.replace('/' + safeName(old) + '/', '/' + safeName(nw) + '/');
+      if (!d.titleLocked && d.title.startsWith(old)) { d.title = nw + d.title.slice(old.length); await renameFile(d, d.title).catch(() => {}); }
+      d.updated = new Date().toISOString();
+    }
+    if (kind === 'property') { vault.settings ||= {}; vault.settings.rules ||= {}; vault.settings.rules.propertyNames ||= {}; for (const [k, v] of Object.entries(vault.settings.rules.propertyNames)) if (v === old) vault.settings.rules.propertyNames[k] = nw; }
+    for (const r of vault.reminders || []) if (r.title.includes(old)) r.title = r.title.replace(old, nw);
+    await save(`Renamed to ${nw} ✔︎`);
+  } catch (e) { toast(e.message); }
+  t.remove(); render();
+  return nw;
+}
+function toastLoading(msg) { const t = document.createElement('div'); t.className = 'toast'; t.innerHTML = `<span class="spin"></span> ${esc(msg)}`; document.body.appendChild(t); return t; }
+
 // ---------------------------------------------------------------- SHARE BAG (pick documents from anywhere, share together)
 const bag = new Set(LS.get('bag', []));
 function togglePick(id) {
@@ -371,7 +499,7 @@ function drawBagBar() {
   if (!ids.length) { bar?.remove(); return; }
   if (!bar) { bar = document.createElement('div'); bar.id = 'bagbar'; bar.className = 'bagbar'; document.body.appendChild(bar); }
   bar.style.bottom = location.hash.startsWith('#/ask') ? 'calc(140px + var(--safe-b))' : '';
-  bar.innerHTML = `<button class="bag-clear" title="Clear">✕</button><div class="grow"><b>🧺 ${ids.length} selected</b><div class="tiny">Tap icons to add more from any category</div></div><button class="btn" id="bagGo">Share</button>`;
+  bar.innerHTML = `<button class="bag-clear" title="Clear">✕</button><div class="grow"><b>🧺 ${ids.length} selected</b><div class="tiny">Tap icons to add more from any category</div></div><button class="btn" id="bagGo">Share / Delete</button>`;
   bar.querySelector('#bagGo').onclick = shareBag;
   bar.querySelector('.bag-clear').onclick = () => { bag.clear(); LS.set('bag', []); document.querySelectorAll('.picked').forEach((e) => e.classList.remove('picked')); drawBagBar(); };
 }
@@ -380,11 +508,12 @@ async function shareBag() {
   docs.forEach(prefetch);
   const last = LS.get('bagFmt', 'original');
   const opts = [['original', '📄', 'Originals', 'as they are'], ['merge', '📚', 'One PDF', 'all merged'], ['pdf', '📕', 'Each as PDF', ''], ['jpg', '🖼️', 'Each as JPG', ''], ['jpg-small', '🪶', 'Small JPGs', 'for uploads'], ['png', '🧩', 'PNG', '']];
-  const s = sheet(`<div class="row"><b style="font-size:19px" class="grow">Share bag · ${docs.length}</b><button class="btn light" id="bg_clear">Clear</button></div>
+  const s = sheet(`<div class="row"><b style="font-size:19px" class="grow">Selected · ${docs.length}</b><button class="btn danger" id="bg_del">🗑 Delete</button><button class="btn light" id="bg_clear">Clear</button></div>
     <div class="list" style="margin:10px 0">${docs.map((d) => `<div class="doc"><div class="thumb">${docIcon(d)}</div><div class="grow"><div class="t">${esc(d.title)}</div><div class="s">${esc(person(d.personId)?.name || 'Household')} · ${extOf(d.name).slice(1).toUpperCase()}</div></div><button class="share" data-rm="${esc(d.id)}">✕</button></div>`).join('')}</div>
     <div class="addgrid" style="grid-template-columns:repeat(3,1fr)">${opts.map(([id, ic, l, h]) => `<button class="addopt" data-bf="${id}" style="${id === last ? 'box-shadow:0 0 0 3px var(--pri)' : ''}"><i>${ic}</i>${l}<small>${h}</small></button>`).join('')}</div>
     <div id="bg_out"></div>`);
   s.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = () => { togglePick(b.dataset.rm); s.close(); if (bag.size) shareBag(); }));
+  s.querySelector('#bg_del').onclick = async () => { if (await deleteDocs(docs)) { s.close(); drawBagBar(); } };
   s.querySelector('#bg_clear').onclick = () => { bag.clear(); LS.set('bag', []); drawBagBar(); s.close(); render(); };
   const out = s.querySelector('#bg_out');
   const prepare = async (fmt) => {
@@ -442,6 +571,7 @@ route('home', async () => {
     <button class="iconbtn" id="addBtn" title="Add document">＋</button></div>
   <div class="search"><span>🔎</span><input id="q" placeholder="Search… passport, ആധാർ, car insurance" enterkeyhint="search"></div>
   <div id="sres"></div>
+  ${(() => { const hh = vault.docs.filter((d) => !d.personId).length; return vault.docs.length > 20 && hh / vault.docs.length > 0.6 ? `<button class="alert amber" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/more/family'"><b>👨‍👩‍👧‍👦 ${hh} documents aren't linked to a person yet</b><span class="small">Add your family (or load the setup file), then Vaulty sorts them</span></button>` : ''; })()}
   ${(() => { const n = dupGroups().length; return n ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/dupes'"><b>📑 ${n} possible duplicate${n > 1 ? 's' : ''}</b><span class="small">Same document saved more than once – check & tidy</span></button>` : ''; })()}
   ${vault.docs.some((d) => d.unsure) ? `<button class="alert amber" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/review'"><b>🤔 ${vault.docs.filter((d) => d.unsure).length} documents need sorting</b><span class="small">Tell Vaulty whose they are and where they go</span></button>` : ''}
   <div class="chips"><button class="chip" data-quick="scan">📄 Scan</button><button class="chip" data-quick="upload">📎 Upload</button><button class="chip" data-quick="paste">📋 Paste</button></div>
@@ -453,7 +583,7 @@ route('home', async () => {
   <div class="people">${vault.people.map((p) => `<button class="person" onclick="location.hash='#/browse/person/${esc(p.id)}'">${avatar(p)}<span>${esc(p.name.split(' (')[0].split(' ')[0])}</span></button>`).join('')}
     <button class="person" onclick="location.hash='#/browse/person/_none'"><div class="av" style="background:#94a3b8">🏠</div><span>Household</span></button></div>
   <h2>Categories</h2>
-  <div class="grid">${CATEGORIES.filter((c) => counts[c.id]).map((c) => `<button class="cat" onclick="location.hash='#/browse/cat/${c.id}'"><span class="ic">${c.icon}</span><b>${esc(c.label)}</b><span class="ml">${esc(c.ml)}</span><span class="n">${counts[c.id]} files</span></button>`).join('')}</div>
+  <div class="grid">${CATEGORIES.filter((c) => counts[c.id]).map((c) => `<button class="cat" onclick="location.hash='#/browse/cat/${c.id}'"><span class="ic">${c.icon}</span><b>${esc(catLabel(c.id))}</b><span class="ml">${esc(c.ml)}</span><span class="n">${counts[c.id]} files</span></button>`).join('')}</div>
   ${recent.length ? `<h2>Recently added</h2><div class="list">${recent.map((d) => docRow(d)).join('')}</div>` : ''}
   <p class="tiny muted" style="text-align:center;margin-top:26px">${vault.docs.length} documents · stored in your OneDrive › Apps › Vaulty${vault._offline ? ' · offline copy' : ''}</p>`;
   wireDocs(); wireUp();
@@ -488,7 +618,7 @@ function localSearch(q, { includeOld = false } = {}) {
   }
   const scored = vault.docs.map((d) => {
     const p = person(d.personId);
-    const hay = normalize([d.title, d.name, TYPES[d.type]?.label, CAT[d.category]?.label, d.vehicle, d.number, p?.name, d.year, d.ai?.summary_en, d.ai?.summary_ml, d.notes, d.path].join(' '));
+    const hay = normalize([d.title, d.name, TYPES[d.type]?.label, catLabel(d.category), d.vehicle, d.number, p?.name, d.year, d.ai?.summary_en, d.ai?.summary_ml, d.notes, d.path].join(' '));
     let s = 0;
     for (const w of words) if (hay.includes(w)) s += 2;
     if (personIds.size) s += personIds.has(d.personId) ? 4 : -3;
@@ -523,17 +653,32 @@ route('browse', async (kind, arg, arg2) => {
       return `<button class="folder" onclick="location.hash='#/browse/person/${esc(p.id)}'">${avatar(p)}<div class="grow"><b>${esc(p.name)}</b><div class="small muted">${esc(p.relation || '')} · ${n} files</div></div>›</button>`;
     }).join('')}</div>`;
   } else if (m === 'cats') {
-    bb.innerHTML = `<div class="list">${CATEGORIES.map((c) => { const n = vault.docs.filter((d) => d.category === c.id).length; return n ? `<button class="folder" onclick="location.hash='#/browse/cat/${c.id}'"><span style="font-size:26px">${c.icon}</span><div class="grow"><b>${esc(c.label)}</b><div class="small muted">${esc(c.ml)} · ${n} files</div></div>›</button>` : ''; }).join('')}</div>`;
+    bb.innerHTML = `<div class="list">${CATEGORIES.map((c) => { const n = vault.docs.filter((d) => d.category === c.id).length; return n ? `<button class="folder" onclick="location.hash='#/browse/cat/${c.id}'"><span style="font-size:26px">${c.icon}</span><div class="grow"><b>${esc(catLabel(c.id))}</b><div class="small muted">${esc(c.ml)} · ${n} files</div></div><span class="chip" data-rencat="${c.id}" style="padding:5px 9px">✎</span></button>` : ''; }).join('')}</div>`;
+    bb.querySelectorAll('[data-rencat]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); renameCategory(b.dataset.rencat); }));
   } else {
     browseFolder('', bb);
   }
 });
 
+const viewMode = () => LS.get('viewMode', 'list');
+function docTile(d) {
+  return `<div class="tile" data-doc="${esc(d.id)}"><div class="tile-img thumb${bag.has(d.id) ? ' picked' : ''}" data-thumb="${esc(d.itemId || '')}" data-name="${esc(d.name)}"><span class="tile-ic">${docIcon(d)}</span><button class="tile-pick" data-pick="${esc(d.id)}" aria-label="Select">✓</button></div><div class="tile-t">${esc(d.title)}</div><div class="tile-s">${badge(d) || esc(String(d.year || ''))}</div></div>`;
+}
+function docLine(d) {
+  return `<div class="line" data-doc="${esc(d.id)}"><span class="thumb line-ic${bag.has(d.id) ? ' picked' : ''}" data-pick="${esc(d.id)}">${docIcon(d)}</span><span class="grow line-t">${esc(d.title)}</span>${badge(d)}<button class="share" data-share="${esc(d.id)}" style="width:32px;height:32px;font-size:15px">⤴︎</button></div>`;
+}
+function docsHtml(ds) {
+  const m = viewMode();
+  if (m === 'grid') return `<div class="tiles">${ds.map(docTile).join('')}</div>`;
+  if (m === 'compact') return `<div class="lines">${ds.map(docLine).join('')}</div>`;
+  return `<div class="list">${ds.map((d) => docRow(d)).join('')}</div>`;
+}
 function groupHtml(docs, by) {
   const groups = new Map();
   for (const d of docs) { const k = by(d); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); }
-  return [...groups.entries()].map(([k, ds]) => `<h2>${k}</h2><div class="list">${ds.map((d) => docRow(d)).join('')}</div>`).join('');
+  return [...groups.entries()].map(([k, ds]) => `<h2>${k}</h2>${docsHtml(ds)}`).join('');
 }
+const viewChips = () => `<button class="chip" id="viewT">${({ list: '☰ List', grid: '▦ Grid', compact: '≡ Compact' })[viewMode()]}</button>`;
 const dateKey = (d) => d.issueDate || (d.year ? String(d.year) + '-' + (d.modified || '').slice(5, 10) : '') || d.modified || '';
 function sortDocs(ds) {
   const m = LS.get('sortMode', 'new');
@@ -541,8 +686,9 @@ function sortDocs(ds) {
   const dir = m === 'old' ? 1 : -1;
   return ds.sort((a, b) => (m === 'new' ? (stat(a) === 'old') - (stat(b) === 'old') : 0) || dir * dateKey(a).localeCompare(dateKey(b)) || a.title.localeCompare(b.title, undefined, { numeric: true }));
 }
-const sortChips = () => `<button class="chip" id="sortT">↕︎ ${({ new: 'Newest first', old: 'Oldest first', az: 'A–Z' })[LS.get('sortMode', 'new')]}</button>`;
-function wireSort() { const b = $('#sortT'); if (b) b.onclick = () => { const order = ['new', 'old', 'az']; LS.set('sortMode', order[(order.indexOf(LS.get('sortMode', 'new')) + 1) % 3]); render(); }; }
+const sortChips = () => viewChips() + `<button class="chip" id="sortT">↕︎ ${({ new: 'Newest first', old: 'Oldest first', az: 'A–Z' })[LS.get('sortMode', 'new')]}</button>`;
+function wireSort() { const v = $('#viewT'); if (v) v.onclick = () => { const o = ['list', 'grid', 'compact']; LS.set('viewMode', o[(o.indexOf(viewMode()) + 1) % 3]); render(); };
+  const b = $('#sortT'); if (b) b.onclick = () => { const order = ['new', 'old', 'az']; LS.set('sortMode', order[(order.indexOf(LS.get('sortMode', 'new')) + 1) % 3]); render(); }; }
 function oldToggle(all) {
   const n = all.filter((d) => stat(d) === 'old').length;
   return n ? `<button class="chip ${state.showOld ? 'on' : ''}" id="oldT">🗄️ ${state.showOld ? 'Hide' : 'Show'} ${n} old cop${n > 1 ? 'ies' : 'y'}</button>` : '';
@@ -555,7 +701,7 @@ function browsePerson(pid) {
   const shown = sortDocs(all.filter((d) => state.showOld || stat(d) !== 'old'));
   app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button>${avatar(p)}<div class="grow"><b style="font-size:19px">${esc(p.name)}</b><div class="small muted">${all.length} files</div></div></div>
    <div class="chips">${sortChips()}${oldToggle(all)}</div>
-   ${shown.length ? groupHtml(shown, (d) => `${CAT[d.category]?.icon} ${CAT[d.category]?.label}`) : '<div class="empty"><div class="e">🫙</div>No documents yet</div>'}`;
+   ${shown.length ? groupHtml(shown, (d) => `${CAT[d.category]?.icon} ${catLabel(d.category)}`) : '<div class="empty"><div class="e">🫙</div>No documents yet</div>'}`;
   const t = $('#oldT'); if (t) t.onclick = () => { state.showOld = !state.showOld; render(); };
   wireSort(); wireDocs();
 }
@@ -577,18 +723,21 @@ function browseCat(cid, sub) {
     if (sub) {
       const v = rows.find((r) => r.name === sub);
       body = v ? groupHtml(sortDocs(v.ds), (d) => TYPES[d.type]?.label || 'Other') : '';
-      app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">${esc(sub)}</h1></div><div class="chips">${sortChips()}</div>${body}`;
+      app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">${esc(sub)}</h1><button class="iconbtn" id="renV" title="Rename">✎</button></div><div class="chips">${sortChips()}</div>${body}`;
+      $('#renV').onclick = async () => { const nv = await renameGroup('vehicle', sub); if (nv) location.hash = '#/browse/cat/vehicle/' + encodeURIComponent(nv); };
       wireSort(); return wireDocs();
     }
     body = `<p class="muted small">${rows.filter((r) => r.name !== 'Other').length} vehicles in your history. Tap one for its papers.</p><div class="timeline">${rows.map((r) => `<div class="tl"><button class="folder" onclick="location.hash='#/browse/cat/vehicle/${encodeURIComponent(r.name)}'"><span style="font-size:26px">${/\/bike\//i.test(r.ds[0].source?.path || '') || /bike|motor|bmw|pulsar|honda (cb|nx|cbr)|yamaha|royal enfield|ktm|ducati|activa|aviator/i.test(r.name) ? '🏍️' : '🚗'}</span><div class="grow"><b>${esc(r.name)}</b><div class="small muted">${COUNTRY[r.country] || ''} · ${isFinite(r.from) ? (r.from === r.to ? r.from : r.from + '–' + r.to) : ''} · ${r.ds.length} files${r.ins?.expiryDate ? ' · insurance to ' + fmtDate(r.ins.expiryDate) : ''}</div></div>›</button></div>`).join('')}</div>`;
   } else if (cid === 'property') {
-    body = shown.length ? groupHtml(shown, (d) => (d.country === 'AE' ? '🏙️ ' : '🏡 ') + (d.property || propName(d.source?.path || '') || 'Other property papers')) : '<div class="empty"><div class="e">🫙</div>Nothing here yet</div>';
+    body = shown.length ? groupHtml(shown, (d) => { const p = d.property || propName(d.source?.path || '') || ''; return (d.country === 'AE' ? '🏙️ ' : '🏡 ') + esc(p || 'Other property papers') + (p ? ` <small data-rengrp="${esc(p)}" data-kind="property">✎ Rename</small>` : ''); }) : '<div class="empty"><div class="e">🫙</div>Nothing here yet</div>';
   } else {
     body = shown.length ? groupHtml(shown, (d) => person(d.personId)?.name || '🏠 Household') : '<div class="empty"><div class="e">🫙</div>Nothing here yet</div>';
   }
-  app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><span style="font-size:30px">${c.icon}</span><div class="grow"><b style="font-size:19px">${esc(c.label)}</b><div class="small muted">${esc(c.ml)} · ${all.length} files</div></div></div>
+  app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><span style="font-size:30px">${c.icon}</span><div class="grow"><b style="font-size:19px">${esc(catLabel(c.id))}</b><div class="small muted">${esc(c.ml)} · ${all.length} files</div></div><button class="iconbtn" id="renCat" title="Rename">✎</button></div>
    <div class="chips">${sortChips()}${cid !== 'vehicle' ? oldToggle(all) : ''}</div>${body}`;
   const t = $('#oldT'); if (t) t.onclick = () => { state.showOld = !state.showOld; render(); };
+  const rc = $('#renCat'); if (rc) rc.onclick = () => renameCategory(cid);
+  app.querySelectorAll('[data-rengrp]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); renameGroup(b.dataset.kind, b.dataset.rengrp); }));
   wireSort(); wireDocs();
 }
 
@@ -622,12 +771,20 @@ async function browseFolder(itemId, into) {
     kids.sort((a, b) => (!!b.folder - !!a.folder) || a.name.localeCompare(b.name));
     const byItem = new Map(vault.docs.map((d) => [d.itemId, d]));
     target.innerHTML = `<p class="small muted">📁 OneDrive › Apps › Vaulty${itemId ? ' › …' : ''}</p><div class="list">${kids.filter((k) => k.name !== 'vault.json').map((k) => {
-      if (k.folder) return `<button class="folder" onclick="location.hash='#/browse/folder/${esc(k.id)}'"><span style="font-size:24px">📁</span><div class="grow"><b>${esc(k.name)}</b><div class="small muted">${k.folder.childCount} items</div></div>›</button>`;
+      if (k.folder) return `<button class="folder" onclick="location.hash='#/browse/folder/${esc(k.id)}'"><span style="font-size:24px">📁</span><div class="grow"><b>${esc(k.name)}</b><div class="small muted">${k.folder.childCount} items</div></div><span class="chip" data-renf="${esc(k.id)}" data-n="${esc(k.name)}" style="padding:5px 9px">✎</span></button>`;
       const d = byItem.get(k.id);
       if (d) return docRow(d);
       return `<div class="doc" data-raw="${esc(k.id)}"><div class="thumb">📄</div><div class="grow"><div class="t">${esc(k.name)}</div><div class="s">Not in index · tap to add</div></div></div>`;
     }).join('') || '<div class="empty">Empty folder</div>'}</div>`;
     wireDocs(target);
+    target.querySelectorAll('[data-renf]').forEach((b) => (b.onclick = async (e) => {
+      e.stopPropagation(); e.preventDefault();
+      const old = b.dataset.n; const nw = (prompt(`Rename folder "${old}" to:`, old) || '').trim(); if (!nw || nw === old) return;
+      const cat = CATEGORIES.find((c) => catLabel(c.id) === old);
+      if (cat) return renameCategory(cat.id);
+      const isVeh = vault.docs.some((d) => d.vehicle === old), isProp = vault.docs.some((d) => d.property === old);
+      try { await OD.patchItem(b.dataset.renf, { name: safeName(nw) }); for (const d of vault.docs) { if (d.path?.includes('/' + old + '/')) d.path = d.path.replace('/' + old + '/', '/' + safeName(nw) + '/'); if (isVeh && d.vehicle === old) d.vehicle = nw; if (isProp && d.property === old) d.property = nw; } await save('Folder renamed ✔︎'); render(); } catch (err) { toast(err.message); }
+    }));
     target.querySelectorAll('[data-raw]').forEach((el) => (el.onclick = async () => {
       const k = kids.find((x) => x.id === el.dataset.raw);
       const c = classify({ path: k.name, size: k.size, modified: (k.lastModifiedDateTime || '').slice(0, 10) }, vault.people);
@@ -664,7 +821,7 @@ function openDoc(id) {
       <dt>Expiry</dt><dd>${d.expiryDate ? fmtDate(d.expiryDate) + (daysLeft(d) != null ? ` <span class="muted small">(${daysLeft(d) < 0 ? 'expired ' + -daysLeft(d) + ' days ago' : daysLeft(d) + ' days left'})</span>` : '') : '<span class="muted">not recorded</span>'}</dd>
       ${d.country ? `<dt>Country</dt><dd>${COUNTRY[d.country] || esc(d.country)}</dd>` : ''}
       ${d.vehicle ? `<dt>Vehicle</dt><dd>${esc(d.vehicle)}</dd>` : ''}
-      <dt>Category</dt><dd>${CAT[d.category]?.icon} ${esc(CAT[d.category]?.label)}</dd>
+      <dt>Category</dt><dd>${CAT[d.category]?.icon} ${esc(catLabel(d.category))}</dd>
       ${d.ai?.summary_en ? `<dt>Summary</dt><dd style="font-weight:500">${esc(d.ai.summary_en)}${d.ai.summary_ml ? `<br><span class="muted">${esc(d.ai.summary_ml)}</span>` : ''}</dd>` : ''}
       ${d.notes ? `<dt>Notes</dt><dd style="font-weight:500">${esc(d.notes)}</dd>` : ''}
       ${d.locked ? `<dt>Password</dt><dd>${d.pdfPassword ? `<span id="pwv">••••••••</span> <button class="chip" id="pwShow">👁 Show</button> <button class="chip" id="pwCopy">Copy</button>` : `<button class="chip" id="pwSet">🔒 Enter password</button>`}</dd>` : ''}
@@ -677,6 +834,7 @@ function openDoc(id) {
       <button class="btn light" id="oldB">${stat(d) === 'old' ? '↺ Mark current' : '🗄️ Mark old'}</button>
       <button class="btn light" id="bagB">${bag.has(d.id) ? '✓ In share bag' : '🧺 Add to share bag'}</button>
       <button class="btn light" id="linkB">🔗 Copy link</button>
+      <button class="btn danger" id="delB">🗑 Delete</button>
     </div>`);
   s.querySelector('[data-x]').onclick = s.close;
   (async () => {
@@ -708,6 +866,7 @@ function openDoc(id) {
   const pwe = s.querySelector('#pwSet'); if (pwe) pwe.onclick = () => { s.close(); unlockSheet([d]); };
   s.querySelector('#dlB').onclick = async () => downloadFile(await fileFor(d));
   s.querySelector('#edB').onclick = () => { s.close(); editDoc(d); };
+  s.querySelector('#delB').onclick = async () => { if (await deleteDocs([d])) s.close(); };
   s.querySelector('#bagB').onclick = (e) => { togglePick(d.id); e.target.textContent = bag.has(d.id) ? '✓ In share bag' : '🧺 Add to share bag'; };
   s.querySelector('#oldB').onclick = async () => { d.status = stat(d) === 'old' ? 'current' : 'old'; d.updated = new Date().toISOString(); s.close(); await save('Updated'); render(); };
   s.querySelector('#linkB').onclick = async () => {
@@ -856,7 +1015,7 @@ function editDoc(d) {
    <div class="field"><label>Title</label><input id="e_title" value="${esc(d.title)}"></div>
    <div class="field"><label>Belongs to</label><select id="e_person"><option value="">🏠 Household / shared</option>${vault.people.map((p) => `<option value="${esc(p.id)}" ${p.id === d.personId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
    <div class="field"><label>Document type</label><select id="e_type">${Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === d.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></div>
-   <div class="field"><label>Category</label><select id="e_cat">${CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === d.category ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}</select></div>
+   <div class="field"><label>Category</label><select id="e_cat">${CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === d.category ? 'selected' : ''}>${c.icon} ${esc(catLabel(c.id))}</option>`).join('')}</select></div>
    <div class="row"><div class="field grow"><label>Issue date</label><input type="date" id="e_issue" value="${esc(d.issueDate || '')}"></div><div class="field grow"><label>Expiry date</label><input type="date" id="e_exp" value="${esc(d.expiryDate || '')}"></div></div>
    <div class="row"><div class="field grow"><label>Document number</label><input id="e_num" value="${esc(d.number || '')}" autocomplete="off"></div><div class="field" style="width:110px"><label>Country</label><select id="e_cty">${['', 'IN', 'AE', 'SA', 'AZ'].map((c) => `<option ${c === d.country ? 'selected' : ''} value="${c}">${c || '—'}</option>`).join('')}</select></div></div>
    ${d.category === 'vehicle' ? `<div class="field"><label>Vehicle</label><input id="e_veh" value="${esc(d.vehicle || '')}"></div>` : ''}
@@ -878,12 +1037,7 @@ function editDoc(d) {
     if (d.expiryDate) d.year = +d.expiryDate.slice(0, 4);
     s.close(); await save('Saved ✔︎'); render(); openDoc(d.id);
   };
-  s.querySelector('#e_del').onclick = async () => {
-    if (!confirm(`Remove "${d.title}" from Vaulty?\n\nThe copy inside Apps/Vaulty is moved to the OneDrive recycle bin. Your original file is not touched.`)) return;
-    try { if (d.itemId) await OD.deleteItem(d.itemId); } catch (e) { if (e.status !== 404) return toast(e.message); }
-    vault.docs = vault.docs.filter((x) => x.id !== d.id); (vault.deleted ||= []).push(d.id);
-    s.close(); await save('Removed'); render();
-  };
+  s.querySelector('#e_del').onclick = async () => { if (await deleteDocs([d])) s.close(); };
 }
 
 // ---------------------------------------------------------------- ADD NEW DOCUMENT
@@ -894,7 +1048,8 @@ function propName(path) {
   if (!raw) return '';
   const map = vault?.settings?.rules?.propertyNames || {};
   const hit = Object.entries(map).find(([k]) => raw.toLowerCase() === k || raw.toLowerCase().includes(k));
-  return hit ? hit[1] : raw.replace(/\b\w/g, (ch) => ch.toUpperCase());
+  const nice = hit ? hit[1] : raw.toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase());
+  return nice;
 }
 const firstName = (pid) => person(pid)?.name.split(' (')[0].split(' ')[0];
 /** Recognisable title for a document, e.g. "Shaheer – Passport – 2025" or "Al Shahir – Building Tax – 2025-26". */
@@ -916,7 +1071,7 @@ function newDoc(f, c) {
 function folderFor(c, personId) {
   const p = person(personId);
   const who = p ? safeName(p.name) : 'Household';
-  const cat = safeName(CAT[c.category]?.label || 'Other');
+  const cat = safeName(catLabel(c.category) || 'Other');
   const veh = c.category === 'vehicle' && c.vehicle ? '/' + safeName(c.vehicle.name || c.vehicle) : c.category === 'property' && c.property ? '/' + safeName(c.property) : '';
   return `files/${who}/${cat}${veh}${c.old ? '/Old' : ''}`;
 }
@@ -1368,7 +1523,7 @@ route('import', async () => {
           <label class="row small" style="margin-top:10px"><input type="checkbox" id="o_d" ${opts.dups ? 'checked' : ''}> Include duplicate copies</label>
           <label class="row small"><input type="checkbox" id="o_m" ${opts.media ? 'checked' : ''}> Include videos, audio & design files</label>
           <h2>Will copy ${list.length} files (${mb} MB)</h2>
-          <table class="mini">${CATEGORIES.filter((c) => byCat[c.id]).map((c) => `<tr><td>${c.icon} ${esc(c.label)}</td><td>${byCat[c.id]}</td></tr>`).join('')}</table>
+          <table class="mini">${CATEGORIES.filter((c) => byCat[c.id]).map((c) => `<tr><td>${c.icon} ${esc(catLabel(c.id))}</td><td>${byCat[c.id]}</td></tr>`).join('')}</table>
           <h2>By person</h2><table class="mini">${Object.entries(byP).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</table>
           ${(() => { const u = list.filter(({ c }) => isUnsure(c) && !c.reviewed); return u.length ? `<div class="note" style="margin-top:14px">🤔 <b>${u.length} files are unclear</b> – no name in the file or unknown type.<br><button class="btn" id="helpSort" style="margin-top:8px">Help sort them (2 min)</button> <span class="small muted">or copy now and sort later</span></div>` : ''; })()}
           <div style="height:14px"></div><button class="btn block" id="go">📥 Copy ${list.length} files into Vaulty</button>
@@ -1522,6 +1677,7 @@ route('more', async (sub) => {
      <button class="folder" id="shareV"><span style="font-size:24px">🤝</span><div class="grow"><b>Share with my wife / family</b><div class="small muted">Use Vaulty on another phone</div></div>›</button>
      ${root.webUrl ? `<a class="folder" href="${esc(root.webUrl)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span style="font-size:24px">☁️</span><div class="grow"><b>Open vault folder in OneDrive</b><div class="small muted">Apps › Vaulty</div></div>›</a>` : ''}
      <button class="folder" onclick="location.hash='#/review'"><span style="font-size:24px">🤔</span><div class="grow"><b>Needs sorting</b><div class="small muted">${vault.docs.filter((d) => d.unsure).length} unclear documents</div></div>›</button>
+     <button class="folder" id="rematch"><span style="font-size:24px">🧩</span><div class="grow"><b>Match documents to people</b><div class="small muted">Move each person's files into their own folder</div></div>›</button>
      <button class="folder" onclick="location.hash='#/dupes'"><span style="font-size:24px">📑</span><div class="grow"><b>Duplicates</b><div class="small muted">Same document with different names</div></div>›</button>
      <button class="folder" id="locks"><span style="font-size:24px">🔑</span><div class="grow"><b>Password-protected PDFs</b><div class="small muted">${vault.docs.filter((d) => d.locked).length ? vault.docs.filter((d) => d.locked && !d.pdfPassword).length + ' still locked · ' + vault.docs.filter((d) => d.pdfPassword).length + ' unlocked' : 'Find locked PDFs and save their passwords'}</div></div>›</button>
      <button class="folder" id="tidy"><span style="font-size:24px">🏷️</span><div class="grow"><b>Tidy up names</b><div class="small muted">Clear names like “Shaheer – Passport – 2025”, numbered in date order</div></div>›</button>
@@ -1547,12 +1703,13 @@ route('more', async (sub) => {
   $('#fm').onclick = async () => { try { const r = await AI.findModel($('#gk').value.trim()); $('#gm').value = r.pick; toast('Using ' + r.pick); } catch (e) { toast(e.message); } };
   $('#out').onclick = () => { if (confirm('Sign out of Vaulty on this device?')) OD.signOut(); };
   $('#exp').onclick = () => {
-    const rows = [['Title', 'Person', 'Type', 'Category', 'Country', 'Number', 'Issued', 'Expiry', 'Status', 'Vehicle', 'File']].concat(vault.docs.map((d) => [d.title, person(d.personId)?.name || 'Household', TYPES[d.type]?.label, CAT[d.category]?.label, d.country, d.private ? '' : d.number, d.issueDate, d.expiryDate, stat(d), d.vehicle, d.path]));
+    const rows = [['Title', 'Person', 'Type', 'Category', 'Country', 'Number', 'Issued', 'Expiry', 'Status', 'Vehicle', 'File']].concat(vault.docs.map((d) => [d.title, person(d.personId)?.name || 'Household', TYPES[d.type]?.label, catLabel(d.category), d.country, d.private ? '' : d.number, d.issueDate, d.expiryDate, stat(d), d.vehicle, d.path]));
     downloadFile(new File(['﻿' + rows.map((r) => r.map((x) => `"${String(x ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')], 'Vaulty documents.csv', { type: 'text/csv' }));
   };
   $('#pinB').onclick = setPin;
   $('#upd').onclick = async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.update(); for (const k of await caches.keys()) if (k.startsWith('vaulty-v')) await caches.delete(k); } catch {} location.reload(); };
   $('#tidy').onclick = tidyNames;
+  $('#rematch').onclick = rematchPeople;
   $('#locks').onclick = () => (vault.docs.some((d) => isPdf(d.name) && d.locked === undefined) ? findLockedPdfs() : unlockSheet(vault.docs.filter((d) => d.locked)));
   $('#shareV').onclick = () => {
     if (mode() === 'member') return sheet(`<b style="font-size:19px">Shared vault</b><p class="muted">You're using a vault shared by the owner.</p>`);
@@ -1572,10 +1729,12 @@ function familyEditor() {
      <div class="row">${avatar(p)}<div class="grow"><div class="field" style="margin:0"><input data-i="${i}" data-k="name" value="${esc(p.name)}"></div></div><input type="color" data-i="${i}" data-k="color" value="${esc(p.color || '#94a3b8')}" style="width:40px;height:40px;border:0;background:none"></div>
      <div class="row" style="margin-top:8px"><select data-i="${i}" data-k="relation" style="flex:1;padding:10px;border-radius:12px;border:1px solid var(--line);background:var(--card)">${['self', 'wife', 'husband', 'daughter', 'son', 'father', 'mother', 'brother', 'sister', 'family'].map((r) => `<option ${r === p.relation ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
      <div class="field" style="margin:8px 0 0"><input data-i="${i}" data-k="aliases" value="${esc((p.aliases || []).join(', '))}" placeholder="nicknames, comma separated"></div></div>`).join('')}</div>
-   <div class="btns" style="margin-top:12px"><button class="btn ghost grow" id="addP">＋ Add person</button><button class="btn grow" id="saveP">Save</button></div>`;
+   <div class="btns" style="margin-top:12px"><button class="btn ghost grow" id="addP">＋ Add person</button><button class="btn grow" id="saveP">Save & find their documents</button></div>
+   <div class="btns" style="margin-top:8px"><label class="btn light grow">📄 Load family setup file<input type="file" accept=".json,application/json" hidden id="ldS"></label></div>`;
   app.querySelectorAll('[data-i]').forEach((el) => (el.onchange = () => { const p = vault.people[+el.dataset.i]; p[el.dataset.k] = el.dataset.k === 'aliases' ? el.value.split(',').map((s) => s.trim()).filter(Boolean) : el.value; }));
-  $('#addP').onclick = () => { const n = prompt('Name'); if (!n) return; vault.people.push({ id: uid(), name: n, relation: 'family', color: '#' + Math.floor(Math.random() * 0xaaaaaa).toString(16).padStart(6, '0'), aliases: [] }); familyEditor(); };
-  $('#saveP').onclick = async () => { await save('Family saved ✔︎'); history.back(); };
+  $('#addP').onclick = () => { const n = prompt('Full name (as it appears in file names, e.g. Aslaha Shaheer)'); if (!n) return; const rel = prompt('Relation – wife, daughter, son, father, mother, brother, sister or family', 'family') || 'family'; vault.people.push({ id: uid(), name: n.trim(), relation: rel.trim().toLowerCase(), color: '#' + (0x300000 + Math.floor(Math.random() * 0x9fffff)).toString(16).padStart(6, '0'), aliases: [] }); familyEditor(); };
+  $('#saveP').onclick = async () => { await save('Family saved ✔︎'); rematchPeople(); };
+  $('#ldS').onchange = async (e) => { try { mergeSetup(JSON.parse(await e.target.files[0].text())); await save('Setup loaded ✔︎'); familyEditor(); rematchPeople(); } catch { toast('That is not a valid setup file'); } };
 }
 
 // ---------------------------------------------------------------- PIN lock

@@ -161,9 +161,13 @@ export function detectPerson(path, people) {
   const fileName = normalize(parts[parts.length - 1]);
   const folders = parts.slice(0, -1).map(normalize).reverse();
   const all = [];
-  for (const p of people || []) for (const a of [p.name, ...(p.aliases || [])]) {
+  // first names count too (e.g. "Aslaha" for "Aslaha Shaheer"), unless two people share that first name
+  const firsts = new Map();
+  for (const p of people || []) { const f = normalize((p.name || '').split(' (')[0]).split(' ')[0]; if (f && f.length >= 4) firsts.set(f, firsts.has(f) ? null : p.id); }
+  for (const p of people || []) for (const a of [p.name, (p.name || '').split(' (')[0], ...(p.aliases || [])]) {
     if (a && a.trim().length >= 3) all.push([normalize(a), p.id]);
   }
+  for (const [f, id] of firsts) if (id) all.push([f, id]);
   all.sort((a, b) => b[0].length - a[0].length);
   const hit = (txt) => {
     for (const [a, id] of all) {

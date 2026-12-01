@@ -364,6 +364,12 @@ export async function copyIntoVault(src, destFolderRel, destName) {
 export async function sourceThumb(src) {
   try { const j = await gfetch(`/drives/${src.driveId}/items/${src.id}/thumbnails?select=medium`); return j.value?.[0]?.medium?.url || null; } catch { return null; }
 }
+/** Move and/or rename a vault copy in one step. */
+export async function relocate(itemId, folderRel, name) {
+  const folderId = await ensureFolder(folderRel);
+  const r = await R();
+  return gfetch(`/drives/${r.driveId}/items/${itemId}?@microsoft.graph.conflictBehavior=rename`, { method: 'PATCH', json: { parentReference: { id: folderId }, ...(name ? { name } : {}) } });
+}
 /** Move a vault copy into another vault folder (e.g. after you re-sort it). */
 export async function moveInVault(itemId, folderRel) {
   const folderId = await ensureFolder(folderRel);
