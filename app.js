@@ -917,6 +917,7 @@ route('photo', async () => {
    <div class="chips">${PH.PRESETS.map((p) => `<button class="chip ${p.id === P.id ? 'on' : ''}" data-p="${p.id}">${p.flag} ${esc(p.name)}</button>`).join('')}</div>
    <div class="note teal small"><b>${P.flag} ${esc(P.name)}</b> – ${esc(P.notes)}${P.custom ? ' <i>(AI-suggested; double-check the official site)</i>' : ''}</div>
    ${st.proc ? `
+     <div class="row" style="margin-bottom:10px"><span class="grow small muted">Adjust, then share or save</span><button class="btn light" id="pdiscard">✕ Cancel</button></div>
      <div class="ph-wrap" id="phw"><canvas id="pc"></canvas><svg class="ph-guide" id="guide" viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div>
      <h2>Background</h2>
      <div class="swatches">${['#ffffff', '#f2f2f2', '#dfe7ef', '#cfe3ff', '#3b82f6', '#1e3a8a', '#dc2626'].map((c) => `<button class="sw ${st.bg === c ? 'on' : ''}" data-bg="${c}" style="background:${c}"></button>`).join('')}<label class="sw" style="display:grid;place-items:center;background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red)"><input type="color" id="bgc" value="${esc(st.bg)}" style="opacity:0;width:1px;height:1px"></label></div>
@@ -955,11 +956,19 @@ route('photo', async () => {
   const start = async (file) => {
     if (!file) return;
     const s = $('#pst') || $('#pinfo');
-    try { st.proc = await PH.processPhoto(file, (m) => { if (s) s.innerHTML = `<span class="spin"></span> ${esc(m)}`; }); st.adj = { headScale: 1, dx: 0, dy: 0, brightness: 1 }; render(); }
-    catch (e) { if (s) s.textContent = 'Sorry: ' + e.message; }
+    const job = {}; st.job = job;
+    const cancelBtn = '<button class="btn light" id="pcancel" style="margin-top:10px">✕ Cancel</button>';
+    const status = (m) => { if (s && st.job === job) { s.innerHTML = `<span class="spin"></span> ${esc(m)}<br>${cancelBtn}`; const c = $('#pcancel'); if (c) c.onclick = () => { st.job = null; toast('Cancelled'); render(); }; } };
+    status('Starting…');
+    try {
+      const proc = await PH.processPhoto(file, status);
+      if (st.job !== job) return; // cancelled while working
+      st.job = null; st.proc = proc; st.adj = { headScale: 1, dx: 0, dy: 0, brightness: 1 }; render();
+    } catch (e) { if (st.job === job && s) s.textContent = 'Sorry: ' + e.message; st.job = null; }
   };
   ['#pf', '#pf2', '#pf3'].forEach((id) => { const el = $(id); if (el) el.onchange = (e) => start(e.target.files[0]); });
   if (!st.proc) return;
+  $('#pdiscard').onclick = () => { if (!confirm('Discard this photo and start over?')) return; st.proc = null; st.job = null; render(); };
 
   const canvas = $('#pc');
   const draw = () => {
