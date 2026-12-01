@@ -283,17 +283,60 @@ h2 .pill{font-size:13px}
 .readbar.mini>:not(.rb-ring){display:none}
 .readbar.mini .rb-ring{cursor:pointer;width:44px;height:44px}
 .bagbar~.readbar{bottom:calc(150px + var(--safe-b))}
+
+/* ---- MacBook / desktop layout ---- */
+.hello .person .av{width:46px;height:46px;border-radius:50%;font-size:16px;margin:0}
+.brand{display:none}
+@media (min-width: 900px){
+  body{padding-left:240px}
+  #app{max-width:1180px;padding:8px 40px 60px}
+  nav.tabs{left:0;top:0;bottom:0;right:auto;transform:none;width:240px;height:100dvh;border-radius:0;border:0;border-right:1px solid var(--line);background:#0b0b0d;flex-direction:column;justify-content:flex-start;align-items:stretch;padding:22px 14px;gap:4px;box-shadow:none}
+  html.light nav.tabs{background:#fff}
+  nav.tabs .brand{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:700;padding:4px 10px 22px;letter-spacing:-.3px;color:var(--ink)}
+  nav.tabs .brand .logo{width:34px;height:34px;font-size:16px;color:#fff}
+  nav.tabs a{flex:none;height:46px;font-size:15px;font-weight:600;flex-direction:row;justify-content:flex-start;gap:12px;padding:0 14px;border-radius:14px}
+  nav.tabs a span[hidden]{display:inline}
+  nav.tabs a:hover{background:var(--card)}
+  nav.tabs a.ask,nav.tabs a.ask.on{order:-1;flex:none;width:auto;background:var(--ink);color:var(--bg);margin-bottom:10px}
+  nav.tabs .brand{order:-2}
+  nav.tabs .kbd{margin-top:auto;font-size:12px;color:var(--muted);padding:0 12px;line-height:1.6}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
+  .tiles{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px}
+  .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:10px}
+  .people{gap:20px} .person{width:84px} .person .av{width:76px;height:76px}
+  .vcards{margin:0;padding-left:2px;padding-right:2px} .vcard{width:320px}
+  .home-top{display:grid;grid-template-columns:1.1fr 1fr;gap:18px;align-items:start}
+  .home-top .balance{margin:0}
+  .alerts{flex-wrap:wrap}
+  .sheet-bg{align-items:center;padding:30px}
+  .sheet{max-width:760px;border-radius:24px;max-height:88dvh;border:1px solid var(--line);padding:16px 26px 24px}
+  .sheet .grab{display:none}
+  .preview img{max-height:62dvh}
+  .composer{left:240px;bottom:20px}
+  .chat{padding-bottom:110px}
+  .toast{left:calc(50% + 120px);bottom:28px}
+  .bagbar{left:260px;right:20px;bottom:20px;max-width:900px}
+  .readbar{left:auto;right:24px;bottom:24px;width:380px;margin:0}
+  .readbar.mini{bottom:24px}
+  .bagbar~.readbar{bottom:96px}
+  .doc:hover,.cat:hover,.folder:hover,.vcard:hover{filter:brightness(1.12)}
+  .cat,.doc,.folder,.vcard{transition:filter .15s}
+  .top h1,h1{font-size:34px}
+}
+@media (min-width: 1300px){ .grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))} }
 </style>
 </head>
 <body>
 <div id="app"><div class="hero"><div class="logo">V</div><div class="spin"></div></div></div>
 <script>try{if(localStorage.getItem("vaulty.theme")==='"light"')document.documentElement.classList.add("light")}catch(e){}</script>
 <nav class="tabs" id="tabs" hidden>
+  <div class="brand"><div class="logo">V</div>Vaulty</div>
   <a href="#/" data-t="home"><i><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg></i><span hidden>Home</span></a>
   <a href="#/browse" data-t="browse"><i><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg></i><span hidden>Browse</span></a>
   <a href="#/ask" data-t="ask" class="ask"><i><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></i><span hidden>Ask</span></a>
   <a href="#/photo" data-t="photo"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></i><span hidden>Photo</span></a>
   <a href="#/more" data-t="more"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></i><span hidden>More</span></a>
+  <div class="kbd">⌘K  Search<br>⌘N  Add document<br>Drop files anywhere to add</div>
 </nav>
 <script type="module" src="app.js"></script>
 <script>if('serviceWorker' in navigator) addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));</script>

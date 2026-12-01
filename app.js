@@ -796,9 +796,9 @@ route('home', async () => {
   <div class="hello">${me ? `<button class="person" style="width:auto" onclick="location.hash='#/browse/person/${esc(me.id)}'">${avatar(me)}</button>` : '<div class="logo">V</div>'}<div class="grow"><div class="w">${greet},</div><b>${me ? esc(me.name.split(' (')[0]) : 'Vaulty'}</b></div>
     <button class="iconbtn" id="refBtn" title="Refresh"><svg viewBox="0 0 24 24" class="ico"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg></button>
     <button class="iconbtn" onclick="location.hash='#/reminders'" title="Reminders" style="position:relative"><svg viewBox="0 0 24 24" class="ico"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg>${upcoming(30).length ? `<span style="position:absolute;top:2px;right:2px;background:var(--red);color:#fff;border-radius:9px;font-size:10.5px;padding:0 5px;font-weight:800;line-height:16px">${upcoming(30).length}</span>` : ''}</button></div>
-  <div class="balance"><div><div class="k">Your vault</div><div class="v">${vault.docs.filter((d) => stat(d) !== 'old').length.toLocaleString()}<span style="font-size:17px;font-weight:600;color:var(--muted);letter-spacing:0"> documents</span></div><div class="k" style="margin-top:2px">${attention.length ? `<span style="color:var(--amber)">● ${attention.length} need attention</span>` : '<span style="color:#34c759">●</span> All up to date'}</div></div>
+  <div class="home-top"><div class="balance"><div><div class="k">Your vault</div><div class="v">${vault.docs.filter((d) => stat(d) !== 'old').length.toLocaleString()}<span style="font-size:17px;font-weight:600;color:var(--muted);letter-spacing:0"> documents</span></div><div class="k" style="margin-top:2px">${attention.length ? `<span style="color:var(--amber)">● ${attention.length} need attention</span>` : '<span style="color:#34c759">●</span> All up to date'}</div></div>
     <button class="addm" id="addBtn"><i>+</i>Add document</button></div>
-  <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" placeholder="Search… passport, ആധാർ, car insurance" enterkeyhint="search"></div>
+  <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" placeholder="Search… passport, ആധാർ, car insurance" enterkeyhint="search"></div></div>
   <div id="sres"></div>
   ${quick.length ? `<h2>Your cards <button class="pill" onclick="location.hash='#/browse/person/${esc(me.id)}'">All mine ›</button></h2><div class="vcards">${quick.map(vcard).join('')}</div>` : ''}
   <h2>Family</h2>
@@ -2268,4 +2268,11 @@ async function boot() {
     welcome('Could not open your vault: ' + e.message);
   }
 }
+// desktop keyboard shortcuts
+addEventListener('keydown', (e) => {
+  if (!(e.metaKey || e.ctrlKey) || !vault) return;
+  const k = e.key.toLowerCase();
+  if (k === 'k') { e.preventDefault(); if (location.hash && location.hash !== '#/') { location.hash = '#/'; setTimeout(() => $('#q')?.focus(), 250); } else $('#q')?.focus(); }
+  else if (k === 'n' && !e.shiftKey) { e.preventDefault(); addDocument(); }
+});
 boot();
