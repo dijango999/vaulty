@@ -101,7 +101,7 @@ const RULES = [
   [/(^|[^a-z])cv([^a-z]|$)|cover letter|resume|showreel/, 'cv'],
   [/ejari|ejaari|tenancy|tc_\d|rent|cheque|leasing|makani/, 'tenancy'],
   [/labour|contract(?!.*ejari)|trade lis|job insurance/, 'work'],
-  [/vaccin|medical|al noor|alhosn|lab|covid|uhid/, 'medical'],
+  [/vaccin|medical|al noor|alhosn|(^|[^a-z])lab([^a-z]|$)|covid|uhid/, 'medical'],
   [/travel ?insur|travelcard|policy_certificate|ins\.pdf/, 'travel_insurance'],
   [/health|star health|e ?care|policyecard|exclusions|claim|80_d|80 d|senior citizen|network list|nlgi|tob/, 'health_insurance'],
   [/ticket|itinerary|flight|booking|flydubai|air arabia|hotel|cleartrip|lastminute|inboundtrip|trip/, 'ticket'],
@@ -218,7 +218,8 @@ export function classify(f, people = [], extra = {}) {
 
   const vehicle = detectVehicle(path);
   if (vehicle && /seller|presale/.test(low)) type = 'vehicle_doc';
-  if (vehicle && type !== 'vehicle_doc') {
+  if (vehicle && /statement|transactions /.test(nlow)) type = 'bank_statement';
+  if (vehicle && type !== 'vehicle_doc' && type !== 'bank_statement') {
     if (/mulkiya|rc ?book|registration card|rcc\.|vahan|form20|arabic_reg|بيانات|smartcard|ownerdisclaimer|fancy/.test(low.split('/').pop() + ' ' + nlow)) type = 'vehicle_registration';
     else if (/insur|policy|polic|rsa|claimkavach|vas\.pdf|gold cover|tw_|og-23|caringly|bajaj allianz|new india/.test(nlow)) type = 'vehicle_insurance';
     else if (/loan|yesbank|dib/.test(low)) type = type === 'emirates_id' || type === 'passport' || type === 'driving_license' || type === 'salary_certificate' ? type : 'vehicle_loan';
@@ -226,6 +227,7 @@ export function classify(f, people = [], extra = {}) {
     else if (!type || ['receipt', 'other', 'note', 'insurance', 'application', 'ticket', 'medical', 'property_deed', 'property_tax', 'work'].includes(type)) type = 'vehicle_doc';
   }
 
+  if (/\/(building|land|property) tax(es)?\//.test(low) && type !== 'property_deed') type = 'property_tax';
   if (!type && /health insurance|insurence/.test(low)) type = 'health_insurance';
   if (!type && /uhid|^\d{16}\.pdf$/.test(nlow)) type = 'medical';
   if (!type) type = 'other';
@@ -252,7 +254,7 @@ export function classify(f, people = [], extra = {}) {
   let personId = detectPerson(path, people);
   // Household-level documents with no name default to the vault owner
   const owner = (people || []).find(p => p.relation === 'self');
-  if (!personId && owner && (type === 'marriage_certificate' || (vehicle && ['emirates_id', 'passport', 'driving_license', 'salary_certificate'].includes(type)))) personId = owner.id;
+  if (!personId && owner && (type === 'marriage_certificate' || (vehicle && ['emirates_id', 'passport', 'driving_license', 'salary_certificate', 'bank_statement', 'aadhaar', 'pan'].includes(type)))) personId = owner.id;
   r.title = smartTitle(r.title, { type, vehicle, personId, year: r.year }, people);
   return { ...r, type, category, country, personId, vehicle, skip: false };
 }
@@ -360,4 +362,84 @@ export function smartTitle(raw, { type, vehicle, personId, year }, people = []) 
   const p = people.find((x) => x.id === personId);
   const who = vehicle ? (vehicle.name || vehicle) : p ? p.name.split(' ')[0] : '';
   return [who, [label, year].filter(Boolean).join(' ')].filter(Boolean).join(' – ');
+}
+
+// ---------------------------------------------------------------- clear, consistent names
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const NOISE = new Set(('passport paport pp ppc eid emirates id visa evisa e visa aadhaar aadhar adhaar adhar eaadhaar card pan pancard voter epic e epic copy scan scanned front back both new old final doc docs document documents pdf jpg jpeg png img image photo whatsapp screenshot screen shot at from the and of for my to in on with by v1 0 1 2 3 '
+  + 'digital driving licence license dl mulkiya rc book policy insurance insurence statement transactions e statement tax receipt reciept invoice bill copy soft softcopy download downloaded unknown signed unlocked orginal original hd lr sa php page policycopy emiratesticket ereceipt mobile taxes property html xhtml report asan').split(' '));
+
+function shortLabel(type, country, path) {
+  const p = path.toLowerCase();
+  switch (type) {
+    case 'visa': return country === 'AZ' ? 'Azerbaijan e-Visa' : country === 'SA' ? 'Saudi Visa' : /evisa|e-visa/.test(p) ? 'UAE e-Visa' : 'UAE Visa';
+    case 'driving_license': return country === 'IN' ? 'Driving Licence (India)' : country === 'AE' ? 'Driving Licence (UAE)' : 'Driving Licence';
+    case 'vehicle_registration': return country === 'AE' ? 'Mulkiya' : 'RC Book';
+    case 'vehicle_insurance': return 'Insurance';
+    case 'vehicle_loan': return 'Loan';
+    case 'vehicle_photo': return 'Photo';
+    case 'vehicle_doc': return /inspection/.test(p) ? 'Inspection' : /sale|invoice|purchase|booking/.test(p) ? 'Purchase' : /report|status/.test(p) ? 'Vehicle Report' : /salik/.test(p) ? 'Salik' : 'Papers';
+    case 'property_tax': return /land/.test(p) ? 'Land Tax' : /building|property tax/.test(p) ? 'Building Tax' : 'Tax Receipt';
+    case 'property_deed': return /encumbrance/.test(p) ? 'Encumbrance Certificate' : /ownership/.test(p) ? 'Ownership Certificate' : /posession|possession/.test(p) ? 'Possession Certificate' : /one and same/.test(p) ? 'One & Same Certificate' : /thandaper/.test(p) ? 'Thandaper' : 'Title Deed (Aadharam)';
+    case 'tenancy': return /cheque|qemmat/.test(p) ? 'Rent Cheques' : /ejar|ejaar/.test(p) ? 'Ejari' : 'Tenancy Contract';
+    case 'utility': return /dewa/.test(p) ? 'DEWA Bill' : /etisalat|elife/.test(p) ? 'Etisalat' : /airtel|internet/.test(p) ? 'Internet Bill' : /du /.test(p) ? 'du Contract' : 'Utility Bill';
+    case 'health_insurance': return /claim/.test(p) ? 'Health Insurance Claim Form' : /id_card|id card/.test(p) ? 'Health Insurance Card' : 'Health Insurance';
+    case 'bank_statement': return 'Bank Statement';
+    case 'gold': return 'Gold Bill';
+    case 'ticket': return /insur/.test(p) ? 'Travel Insurance' : /hotel|booking\.com|shahdag/.test(p) ? 'Hotel Booking' : /itinerary/.test(p) ? 'Itinerary' : 'Flight Ticket';
+    default: return TYPES[type]?.label || 'Document';
+  }
+}
+
+function dateBits(stem, year) {
+  const s = stem.toLowerCase();
+  const m = s.match(/(?:^|[^a-z])(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s_-]*(20\d\d)/);
+  if (m) return `${m[1][0].toUpperCase() + m[1].slice(1)} ${m[2]}`;
+  const fy = s.match(/(20\d\d)\s*[-–]\s*(20\d\d|\d\d)(?!\d)/);
+  if (fy) return `${fy[1]}-${fy[2].slice(-2)}`;
+  return year ? String(year) : '';
+}
+
+/**
+ * Build a recognisable name: "<Who/What> – <Document> – <detail> – <year/month>"
+ * e.g. "Shaheer – Passport – 2025", "Toyota Fortuner – Insurance – 2025", "Al Shahir – Building Tax – 2025-26",
+ *      "Aslaha – Work Document – Experience Certificate – 2024", "Sehrish – Emirates ID (Front) – 2019"
+ */
+export function niceTitle({ path, type, country, personName, vehicle, property, year }) {
+  const file = path.split('/').pop();
+  const stem = file.replace(/\.[a-z0-9]+$/i, '');
+  const low = normalize(stem);
+  const cat = TYPES[type]?.cat;
+  const folder = (path.split('/').slice(-2, -1)[0] || '').replace(/^\d+\s*/, '').replace(/[_]+/g, ' ').trim();
+  const cleanFolder = folder.split(' ').filter((w) => !/^(health|insurance|insurence|docs?|documents?|old|new|\d{4,}.*)$/i.test(w)).join(' ');
+  const subject = vehicle || (['property_tax', 'property_deed', 'tenancy', 'utility'].includes(type) && property) || personName
+    || (['travel', 'insurance'].includes(cat) && cleanFolder.length > 2 ? cleanFolder.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) : '') || 'Family';
+  let label = shortLabel(type, country, path);
+  const side = /(^|[^a-z])(front|back|both)([^a-z]|$)/.exec(low)?.[2];
+  if (side) label += ` (${side[0].toUpperCase() + side.slice(1)})`;
+  // keep meaningful leftover words from the original name (e.g. "Experience Certificate", "Claim Form")
+  const drop = new Set([...NOISE, ...normalize(subject).split(' '), ...normalize(personName || '').split(' '), ...normalize(label).replace(/[()]/g, '').split(' ')]);
+  const words = low.replace(/[^a-z ]/g, ' ').split(' ').filter((w) => w.length > 2 && !drop.has(w) && !MONTHS.includes(w.slice(0, 3)) || /^(ksa|uae|uhid|oci|ksmart)$/.test(w));
+  let detail = words.length && words.length <= 4 && type !== 'vehicle_photo' ? words.map((w) => w.length <= 3 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)).join(' ') : '';
+  if (detail && label.toLowerCase().includes(detail.toLowerCase())) detail = '';
+  const when = dateBits(stem, year);
+  return [subject, label, detail, when].filter(Boolean).join(' – ');
+}
+
+/** Number duplicates in date order: "… – 2025 (1)", "… – 2025 (2)". items: [{key, title, sortKey}] → mutates title */
+export function numberSeries(items) {
+  const groups = new Map();
+  for (const it of items) { const k = it.title.toLowerCase(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(it); }
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    g.sort((a, b) => String(a.sortKey).localeCompare(String(b.sortKey)));
+    g.forEach((it, i) => { it.title = `${it.title} (${i + 1} of ${g.length})`; });
+  }
+  return items;
+}
+
+/** Folder name of the property a file belongs to, e.g. "Al Shahir", "Kozhikode Shop", "Al Gurair Properties". */
+export function propertyOf(path) {
+  const segs = (path || '').split('/').slice(0, -1).filter((s) => !/^(products|old|files|family|building tax|land tax|apartment|cencex.*|internet application|bills|\d{4}.*|property & home|household)$/i.test(s));
+  return segs[segs.length - 1] || '';
 }

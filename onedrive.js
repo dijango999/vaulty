@@ -235,7 +235,9 @@ function mergeVaults(local, remote) {
   const deleted = new Set([...(remote.deleted || []), ...(local.deleted || [])]);
   const peopleById = new Map((remote.people || []).map((p) => [p.id, p]));
   for (const p of local.people || []) peopleById.set(p.id, { ...peopleById.get(p.id), ...p });
-  return { ...remote, ...local, people: [...peopleById.values()], deleted: [...deleted], docs: [...byId.values()].filter((d) => !deleted.has(d.id)) };
+  const remById = new Map((remote.reminders || []).map((r) => [r.id, r]));
+  for (const r of local.reminders || []) { const o = remById.get(r.id); if (!o || (r.updated || '') > (o.updated || '')) remById.set(r.id, r); }
+  return { ...remote, ...local, people: [...peopleById.values()], reminders: [...remById.values()], deleted: [...deleted], docs: [...byId.values()].filter((d) => !deleted.has(d.id)) };
 }
 
 /** Save the index with optimistic concurrency (two phones can edit at once). */
