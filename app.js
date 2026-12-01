@@ -39,17 +39,37 @@ function badge(d) {
   const s = stat(d), n = daysLeft(d);
   if (s === 'expired') return `<span class="badge b-exp">Expired</span>`;
   if (s === 'expiring') return `<span class="badge b-soon">${n} days left</span>`;
-  if (s === 'old') return `<span class="badge b-old">Old</span>`;
+  if (s === 'old') return `<span class="badge b-old">Archived</span>`;
   return d.private ? `<span class="badge b-old">🔒</span>` : '';
 }
 
 async function save(msg) {
+  const wasOld = new Set(vault.docs.filter((d) => stat(d) === 'old').map((d) => d.id));
   vault.docs.forEach((d) => { delete d.superseded; });
   markLatest(vault.docs);
+  const nowOld = vault.docs.filter((d) => stat(d) === 'old' && !wasOld.has(d.id) && d.itemId && !/\/Old\//.test(d.path || ''));
+  if (nowOld.length && wasOld.size + nowOld.length < vault.docs.length) archiveFiles(nowOld, true);
   LS.set('vaultCache', vault);
   if (saving) await saving.catch(() => {});
   saving = OD.saveVault(vault).then(() => msg && toast(msg)).catch((e) => toast('Saved on this phone – will sync later (' + e.message + ')'));
   return saving;
+}
+
+
+/** Move archived documents into the "Old" sub-folder of their category (keeps OneDrive tidy). */
+async function archiveFiles(docs, auto) {
+  let n = 0;
+  for (const d of docs) {
+    try {
+      const folder = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, property: d.property, old: true }, d.personId);
+      const it = await OD.relocate(d.itemId, folder);
+      d.path = `${folder}/${it.name || d.name}`; n++;
+    } catch (e) { console.warn('archive move', e); }
+  }
+  if (n) { LS.set('vaultCache', vault); OD.saveVault(vault).catch(() => {}); if (auto) toast(`🗄️ ${n} older cop${n > 1 ? 'ies' : 'y'} archived`, 3500); }
+}
+async function restoreFile(d) {
+  try { const folder = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, property: d.property, old: false }, d.personId); const it = await OD.relocate(d.itemId, folder); d.path = `${folder}/${it.name || d.name}`; } catch (e) { console.warn(e); }
 }
 
 // ---------------------------------------------------------------- router
@@ -640,10 +660,12 @@ route('browse', async (kind, arg, arg2) => {
   if (kind === 'cat') return browseCat(arg, arg2);
   if (kind === 'folder') return browseFolder(arg);
   if (kind === 'expiry') return browseExpiry();
+  if (kind === 'archive') return browseArchive();
   const m = state.browseMode;
   app.innerHTML = `<div class="top"><h1 class="grow">Browse</h1><button class="iconbtn" id="refB">🔄</button></div>
    <div class="seg"><button data-m="people" class="${m === 'people' ? 'on' : ''}">👨‍👩‍👧‍👦 People</button><button data-m="cats" class="${m === 'cats' ? 'on' : ''}">🗂️ Categories</button><button data-m="folders" class="${m === 'folders' ? 'on' : ''}">📁 Folders</button></div>
-   <div id="bb"></div>`;
+   <div id="bb"></div>
+   ${vault.docs.some((d) => stat(d) === 'old') ? `<button class="folder" style="margin-top:14px" onclick="location.hash='#/browse/archive'"><span style="font-size:24px">🗄️</span><div class="grow"><b>Archive</b><div class="small muted">${vault.docs.filter((d) => stat(d) === 'old').length} older copies, kept out of the way</div></div>›</button>` : ''}`;
   app.querySelectorAll('.seg button').forEach((b) => (b.onclick = () => { state.browseMode = b.dataset.m; LS.set('browseMode', b.dataset.m); render(); }));
   $('#refB').onclick = (e) => refreshVault(e.currentTarget);
   const bb = $('#bb');
@@ -691,7 +713,7 @@ function wireSort() { const v = $('#viewT'); if (v) v.onclick = () => { const o 
   const b = $('#sortT'); if (b) b.onclick = () => { const order = ['new', 'old', 'az']; LS.set('sortMode', order[(order.indexOf(LS.get('sortMode', 'new')) + 1) % 3]); render(); }; }
 function oldToggle(all) {
   const n = all.filter((d) => stat(d) === 'old').length;
-  return n ? `<button class="chip ${state.showOld ? 'on' : ''}" id="oldT">🗄️ ${state.showOld ? 'Hide' : 'Show'} ${n} old cop${n > 1 ? 'ies' : 'y'}</button>` : '';
+  return n ? `<button class="chip ${state.showOld ? 'on' : ''}" id="oldT">🗄️ ${state.showOld ? 'Hide' : 'Show'} ${n} archived</button>` : '';
 }
 
 function browsePerson(pid) {
@@ -709,7 +731,7 @@ function browsePerson(pid) {
 function browseCat(cid, sub) {
   const c = CAT[cid]; if (!c) return (location.hash = '#/browse');
   const all = vault.docs.filter((d) => d.category === cid);
-  const shown = sortDocs(all.filter((d) => state.showOld || stat(d) !== 'old' || cid === 'vehicle'));
+  const shown = sortDocs(all.filter((d) => state.showOld || stat(d) !== 'old'));
   let body;
   if (cid === 'vehicle') {
     // Vehicle history timeline – newest first
@@ -722,8 +744,10 @@ function browseCat(cid, sub) {
     }).sort((a, b) => b.to - a.to || b.from - a.from);
     if (sub) {
       const v = rows.find((r) => r.name === sub);
-      body = v ? groupHtml(sortDocs(v.ds), (d) => TYPES[d.type]?.label || 'Other') : '';
-      app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">${esc(sub)}</h1><button class="iconbtn" id="renV" title="Rename">✎</button></div><div class="chips">${sortChips()}</div>${body}`;
+      const vs = v ? v.ds.filter((d) => state.showOld || stat(d) !== 'old') : [];
+      body = v ? groupHtml(sortDocs(vs), (d) => TYPES[d.type]?.label || 'Other') : '';
+      app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">${esc(sub)}</h1><button class="iconbtn" id="renV" title="Rename">✎</button></div><div class="chips">${sortChips()}${v ? oldToggle(v.ds) : ''}</div>${body}`;
+      const ot = $('#oldT'); if (ot) ot.onclick = () => { state.showOld = !state.showOld; render(); };
       $('#renV').onclick = async () => { const nv = await renameGroup('vehicle', sub); if (nv) location.hash = '#/browse/cat/vehicle/' + encodeURIComponent(nv); };
       wireSort(); return wireDocs();
     }
@@ -738,6 +762,14 @@ function browseCat(cid, sub) {
   const t = $('#oldT'); if (t) t.onclick = () => { state.showOld = !state.showOld; render(); };
   const rc = $('#renCat'); if (rc) rc.onclick = () => renameCategory(cid);
   app.querySelectorAll('[data-rengrp]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); renameGroup(b.dataset.kind, b.dataset.rengrp); }));
+  wireSort(); wireDocs();
+}
+
+function browseArchive() {
+  const ds = sortDocs(vault.docs.filter((d) => stat(d) === 'old'));
+  app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><div class="grow"><b style="font-size:20px">🗄️ Archive</b><div class="small muted">Older copies replaced by a newer one</div></div></div>
+   <div class="chips">${sortChips()}</div>
+   ${ds.length ? groupHtml(ds, (d) => esc(person(d.personId)?.name || d.vehicle || d.property || 'Household')) : '<div class="empty"><div class="e">🗄️</div>Nothing archived</div>'}`;
   wireSort(); wireDocs();
 }
 
@@ -831,7 +863,7 @@ function openDoc(id) {
     <div class="btns">
       ${AI.aiReadEnabled() && (isImg(d.name) || isPdf(d.name)) ? `<button class="btn light" id="aiB">✨ Read with AI</button>` : ''}
       ${d.expiryDate ? `<button class="btn light" id="calB">📅 Reminder</button>` : ''}
-      <button class="btn light" id="oldB">${stat(d) === 'old' ? '↺ Mark current' : '🗄️ Mark old'}</button>
+      <button class="btn light" id="oldB">${stat(d) === 'old' ? '↺ Restore (make current)' : '🗄️ Archive'}</button>
       <button class="btn light" id="bagB">${bag.has(d.id) ? '✓ In share bag' : '🧺 Add to share bag'}</button>
       <button class="btn light" id="linkB">🔗 Copy link</button>
       <button class="btn danger" id="delB">🗑 Delete</button>
@@ -868,7 +900,12 @@ function openDoc(id) {
   s.querySelector('#edB').onclick = () => { s.close(); editDoc(d); };
   s.querySelector('#delB').onclick = async () => { if (await deleteDocs([d])) s.close(); };
   s.querySelector('#bagB').onclick = (e) => { togglePick(d.id); e.target.textContent = bag.has(d.id) ? '✓ In share bag' : '🧺 Add to share bag'; };
-  s.querySelector('#oldB').onclick = async () => { d.status = stat(d) === 'old' ? 'current' : 'old'; d.updated = new Date().toISOString(); s.close(); await save('Updated'); render(); };
+  s.querySelector('#oldB').onclick = async () => {
+    const restoring = stat(d) === 'old';
+    d.status = restoring ? 'current' : 'old'; d.updated = new Date().toISOString(); s.close();
+    if (restoring) await restoreFile(d); else await archiveFiles([d]);
+    await save(restoring ? 'Restored ↺' : 'Archived 🗄️'); render();
+  };
   s.querySelector('#linkB').onclick = async () => {
     if (!confirm('Create a view-only link? Anyone you send the link to can open this document.')) return;
     try { const u = await OD.createShareLink(d.itemId); await navigator.clipboard.writeText(u).catch(() => {}); toast('Link copied 🔗'); } catch (e) { toast(e.message); }
@@ -1108,7 +1145,8 @@ function addDocument(initial) {
      <div class="field"><label>Title</label><input id="a_title" value="${esc(generic ? '' : titleFor(f0.name, c, c.personId))}" placeholder="Leave empty for an automatic clear name"></div>
      <div class="field"><label>Belongs to</label><select id="a_person"><option value="">🏠 Household / shared</option>${vault.people.map((p) => `<option value="${esc(p.id)}" ${p.id === (c.personId || self()?.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
      <div class="field"><label>Type</label><select id="a_type">${Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === c.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></div>
-     <div class="field"><label>Expiry date (optional)</label><input type="date" id="a_exp"></div>
+     <div class="row"><div class="field grow"><label>Expiry date (optional)</label><input type="date" id="a_exp"></div><div class="field" style="width:120px"><label>Country</label><select id="a_cty">${['', 'AE', 'IN', 'SA', 'AZ'].map((x) => `<option value="${x}" ${x === (c.country || '') ? 'selected' : ''}>${x ? COUNTRY[x] : '—'}</option>`).join('')}</select></div></div>
+     <p class="tiny muted" style="margin:-4px 0 10px">If this replaces an older copy (e.g. a new licence), the old one is archived automatically.</p>
      ${AI.aiReadEnabled() ? '<label class="row small" style="margin-bottom:12px"><input type="checkbox" id="a_ai" checked> ✨ Let AI read it and fill the details</label>' : ''}
      <button class="btn block" id="a_save">Save to Vaulty</button>`;
     s.querySelector('#a_save').onclick = async (e) => {
@@ -1118,7 +1156,7 @@ function addDocument(initial) {
       try {
         let last;
         for (const [i, f] of files.entries()) {
-          const cc = { ...c, type, category: TYPES[type].cat, personId: pid, old: false };
+          const cc = { ...c, type, category: TYPES[type].cat, personId: pid, old: false, country: s.querySelector('#a_cty').value || c.country || TYPES[type].country || '' };
           const ext = (f.name.match(/\.[^.]+$/) || [/pdf/.test(f.type) ? '.pdf' : '.jpg'])[0];
           const base = typedTitle ? safeName(typedTitle) + (files.length > 1 ? ' ' + (i + 1) : '') : safeName(f.name.replace(/\.[^.]+$/, ''));
           const folder = folderFor(cc, pid);
@@ -1622,6 +1660,9 @@ async function runImport(list, box) {
   try { await lock?.release(); } catch {}
   const left = (vault.pending || []).length;
   if (!stop && !left) { vault.settings ||= {}; vault.settings.importedAt = new Date().toISOString(); await save(); }
+  markLatest(vault.docs);
+  const toArchive = vault.docs.filter((d) => stat(d) === 'old' && d.itemId && !/\/Old\//.test(d.path || ''));
+  if (toArchive.length) { $('#ip') && ($('#ip').textContent = `Archiving ${toArchive.length} older copies…`); await archiveFiles(toArchive); }
   box.innerHTML = `<div class="card" style="text-align:center"><div style="font-size:48px">${stop ? '⏸️' : left ? '⏳' : '🎉'}</div><b>${stop ? 'Paused' : left ? 'Almost done' : 'All done!'}</b>
     <p class="muted">${stop ? 'Tap Scan again any time to continue.' : left ? `${left} files are still being copied by OneDrive – Vaulty adds them automatically next time you open it.` : 'Your documents are in Apps › Vaulty.'} Your original folder is unchanged.${viaPhone ? ` (${viaPhone} copied through the phone.)` : ''}${failed ? ` ${failed} failed – tap Scan again to retry.` : ''}</p>
     ${vault.docs.some((d) => d.unsure) ? `<a class="btn ghost" href="#/review" style="margin-bottom:8px">🤔 Sort ${vault.docs.filter((d) => d.unsure).length} unclear files</a><br>` : ''}

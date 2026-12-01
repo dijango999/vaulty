@@ -297,15 +297,28 @@ export function duplicateGroups(files) {
  * docs: vault docs. Mutates doc.superseded = true for older ones (unless user set status manually).
  */
 export function markLatest(docs) {
-  const KEY_TYPES = new Set(['passport', 'emirates_id', 'visa', 'driving_license', 'aadhaar', 'pan', 'voter_id', 'ration_card', 'health_insurance']);
+  const KEY_TYPES = new Set(['passport', 'emirates_id', 'visa', 'driving_license', 'aadhaar', 'pan', 'voter_id', 'ration_card', 'pravasi_id', 'health_insurance',
+    'vehicle_registration', 'vehicle_insurance', 'tenancy', 'salary_certificate', 'cv']);
   const groups = new Map();
   for (const d of docs) {
-    if (!KEY_TYPES.has(d.type) || !d.personId) continue;
-    const k = d.personId + '|' + d.type + '|' + (d.country || '');
+    if (!KEY_TYPES.has(d.type) || d.status === 'current') { if (d.status === 'current') d.superseded = false; continue; }
+    const owner = d.vehicle || d.property || d.personId;
+    if (!owner) continue;
+    const k = [owner, d.type].join('|');
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(d);
   }
+  // split by country only when there really are two (e.g. an Indian AND a UAE driving licence); unknown country joins the newest
+  const final = [];
   for (const g of groups.values()) {
+    const cs = [...new Set(g.map((d) => d.country).filter(Boolean))];
+    if (cs.length <= 1) { final.push(g); continue; }
+    const byC = new Map(cs.map((c) => [c, []]));
+    for (const d of g) if (d.country) byC.get(d.country).push(d); else final.push([d]); // unknown country: never archive by guessing
+    final.push(...byC.values());
+  }
+  for (const g of final) {
+    // newest wins: later expiry, then not in an "Old" folder, then later year, then newer file
     const rank = (d) => (d.expiryDate || '') + '|' + (d.old ? '0' : '1') + '|' + String(d.year || 0) + '|' + (d.modified || '');
     g.sort((a, b) => rank(b).localeCompare(rank(a)));
     const top = rank(g[0]).split('|').slice(0, 3).join('|');
