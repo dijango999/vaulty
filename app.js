@@ -681,18 +681,26 @@ function openDoc(id) {
   s.querySelector('[data-x]').onclick = s.close;
   (async () => {
     const pv = s.querySelector('#pv');
+    pv.onclick = () => openViewer(d);
+    const hint = '<span class="zoomhint">⤢ Tap to enlarge</span>';
     try {
-      const blob = await OD.getBlob(d.itemId);
-      const url = URL.createObjectURL(blob);
-      if (isPdf(d.name) && d.locked === undefined) { await detectLock(d, blob); if (d.locked) { await autoUnlock(d).catch(() => {}); save(); } }
-      if (isImg(d.name)) pv.innerHTML = `<img src="${url}" alt="">`;
-      else if (isPdf(d.name) && d.locked) {
-        if (!d.pdfPassword) { pv.innerHTML = `<div class="empty"><div class="e">🔒</div>Password-protected PDF<br><button class="btn" style="margin-top:10px" id="pvUnlock">Enter password</button></div>`; pv.querySelector('#pvUnlock').onclick = () => { s.close(); unlockSheet([d]); }; }
-        else { const pages = await pdfCanvases(blob, 1.6, d.pdfPassword, 4); pv.innerHTML = ''; pv.style.display = 'block'; pages.forEach((c) => { c.style.cssText = 'width:100%;display:block;margin-bottom:6px'; pv.appendChild(c); }); }
-      }
-      else if (isPdf(d.name)) pv.innerHTML = `<iframe src="${url}#toolbar=0" title="preview"></iframe>`;
-      else pv.innerHTML = `<div class="empty"><div class="e">${docIcon(d)}</div>Preview not available – use Share or Save</div>`;
-    } catch (e) { pv.innerHTML = `<div class="empty">Could not load preview<br><span class="small">${esc(e.message)}</span></div>`; }
+      if (isImg(d.name)) {
+        let src = null;
+        try { src = URL.createObjectURL(await OD.getBlob(d.itemId)); } catch { src = await OD.largeImageUrl(d.itemId); }
+        if (!src) throw new Error('Could not load this image');
+        pv.innerHTML = `<img src="${esc(src)}" alt="">${hint}`;
+      } else if (isPdf(d.name)) {
+        const blob = await OD.getBlob(d.itemId);
+        if (d.locked === undefined) { await detectLock(d, blob); if (d.locked) { await autoUnlock(d).catch(() => {}); save(); } }
+        if (d.locked && !d.pdfPassword) { pv.onclick = null; pv.innerHTML = `<div class="empty"><div class="e">🔒</div>Password-protected PDF<br><button class="btn" style="margin-top:10px" id="pvUnlock">Enter password</button></div>`; pv.querySelector('#pvUnlock').onclick = () => { s.close(); unlockSheet([d]); }; return; }
+        const [c] = await pdfCanvases(blob, 1.6, d.pdfPassword, 1);
+        c.style.cssText = 'width:100%;display:block;background:#fff'; pv.innerHTML = ''; pv.appendChild(c); pv.insertAdjacentHTML('beforeend', hint);
+      } else { pv.onclick = null; pv.innerHTML = `<div class="empty"><div class="e">${docIcon(d)}</div>Preview not available – use Share or Save</div>`; }
+    } catch (e) {
+      const big = await OD.largeImageUrl(d.itemId).catch(() => null); // OneDrive can still render a picture of most files
+      if (big) pv.innerHTML = `<img src="${esc(big)}" alt="">${hint}`;
+      else { pv.onclick = null; pv.innerHTML = `<div class="empty">Could not load preview<br><span class="small">${esc(e.message)}</span></div>`; }
+    }
   })();
   s.querySelector('#shareB').onclick = () => shareDoc(d);
   const pws = s.querySelector('#pwShow'); if (pws) pws.onclick = async () => { if (await requirePin()) s.querySelector('#pwv').textContent = d.pdfPassword; };
@@ -771,6 +779,68 @@ async function aiReadDoc(d, quiet) {
   if (!d.titleLocked) await renameFile(d, d.title).catch(() => {});
   d.updated = new Date().toISOString();
   if (!quiet) toast('Done ✨');
+}
+
+
+// ---------------------------------------------------------------- FULL-SCREEN VIEWER (pinch / double-tap / wheel zoom)
+async function openViewer(d) {
+  const el = document.createElement('div'); el.className = 'viewer';
+  el.innerHTML = `<div class="vw-top"><button class="vw-btn" data-x>✕</button><b>${esc(d.title)}</b><button class="vw-btn" data-zo>－</button><button class="vw-btn" data-zi>＋</button><button class="vw-btn" data-sh>⤴︎</button></div>
+    <div class="vw-scroll"><div class="vw-inner"><div class="empty" style="color:#cfd8d6"><span class="spin"></span></div></div></div><div class="vw-hint">Pinch or double-tap to zoom</div>`;
+  document.body.appendChild(el); document.body.style.overflow = 'hidden';
+  const close = () => { el.remove(); document.body.style.overflow = ''; removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  addEventListener('keydown', onKey);
+  el.querySelector('[data-x]').onclick = close;
+  el.querySelector('[data-sh]').onclick = () => shareDoc(d);
+  setTimeout(() => el.querySelector('.vw-hint')?.remove(), 2500);
+  const scroller = el.querySelector('.vw-scroll'), inner = el.querySelector('.vw-inner');
+  const baseW = () => Math.min(scroller.clientWidth, 900);
+  let scale = 1;
+  const setScale = (s, cx = scroller.clientWidth / 2, cy = scroller.clientHeight / 2) => {
+    s = Math.max(1, Math.min(6, s));
+    const ox = (scroller.scrollLeft + cx) / scale, oy = (scroller.scrollTop + cy) / scale;
+    scale = s; inner.style.width = baseW() * s + 'px';
+    scroller.scrollLeft = ox * s - cx; scroller.scrollTop = oy * s - cy;
+  };
+  inner.style.width = baseW() + 'px';
+  el.querySelector('[data-zi]').onclick = () => setScale(scale * 1.5);
+  el.querySelector('[data-zo]').onclick = () => setScale(scale / 1.5);
+  // pinch
+  const pts = new Map(); let pinch = null;
+  scroller.addEventListener('pointerdown', (e) => { pts.set(e.pointerId, e); if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), s: scale }; } });
+  scroller.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, e);
+    if (pinch && pts.size === 2) { const [a, b] = [...pts.values()]; const r = scroller.getBoundingClientRect(); setScale(pinch.s * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / pinch.d, (a.clientX + b.clientX) / 2 - r.left, (a.clientY + b.clientY) / 2 - r.top); e.preventDefault(); }
+  });
+  const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; };
+  scroller.addEventListener('pointerup', up); scroller.addEventListener('pointercancel', up);
+  // iOS Safari gesture events (pinch) – also stop the whole page zooming
+  let gs = 1; el.addEventListener('gesturestart', (e) => { e.preventDefault(); gs = scale; });
+  el.addEventListener('gesturechange', (e) => { e.preventDefault(); const r = scroller.getBoundingClientRect(); setScale(gs * e.scale, e.clientX - r.left, e.clientY - r.top); });
+  // double tap / double click
+  let lastTap = 0;
+  scroller.addEventListener('pointerup', (e) => { const now = Date.now(); if (now - lastTap < 300) { const r = scroller.getBoundingClientRect(); setScale(scale > 1.2 ? 1 : 2.5, e.clientX - r.left, e.clientY - r.top); lastTap = 0; } else lastTap = now; });
+  scroller.addEventListener('wheel', (e) => { if (!e.ctrlKey && !e.metaKey) return; e.preventDefault(); const r = scroller.getBoundingClientRect(); setScale(scale * (e.deltaY < 0 ? 1.15 : 0.87), e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+  // content
+  try {
+    if (isPdf(d.name)) {
+      if (d.locked && !d.pdfPassword) throw new Error('This PDF is password-protected – enter the password on the document page first.');
+      const blob = await OD.getBlob(d.itemId);
+      const pages = await pdfCanvases(blob, Math.min(4, (window.devicePixelRatio || 2) * 1.6), d.pdfPassword, 40);
+      inner.innerHTML = ''; pages.forEach((c) => inner.appendChild(c));
+      if (pages.length > 1) { const hint = document.createElement('div'); hint.className = 'vw-hint'; hint.textContent = `${pages.length} pages – scroll down`; el.appendChild(hint); setTimeout(() => hint.remove(), 2500); }
+    } else if (isImg(d.name)) {
+      let src;
+      try { src = URL.createObjectURL(await OD.getBlob(d.itemId)); } catch { src = await OD.largeImageUrl(d.itemId); }
+      if (!src) throw new Error('Could not load this image');
+      inner.innerHTML = `<img src="${esc(src)}" alt="" draggable="false">`;
+      const img = inner.querySelector('img');
+      img.onerror = async () => { const u = await OD.largeImageUrl(d.itemId); if (u && img.src !== u) img.src = u; };
+    } else {
+      inner.innerHTML = `<div class="empty" style="color:#cfd8d6"><div class="e">${docIcon(d)}</div>No preview for this file type – use Share or Save.</div>`;
+    }
+  } catch (e) { inner.innerHTML = `<div class="empty" style="color:#cfd8d6">${esc(e.message)}</div>`; }
 }
 
 function reminderIcs(d) {

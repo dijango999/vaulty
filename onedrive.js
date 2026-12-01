@@ -136,16 +136,29 @@ export async function listChildren(itemId) {
 }
 export async function downloadUrl(itemId) {
   const r = await R();
-  const it = await gfetch(`/drives/${r.driveId}/items/${itemId}?$select=id,name,size,file,@microsoft.graph.downloadUrl`);
-  return it['@microsoft.graph.downloadUrl'];
+  const it = await gfetch(`/drives/${r.driveId}/items/${itemId}`); // no $select: some accounts drop the link when selecting
+  return it['@microsoft.graph.downloadUrl'] || it['@content.downloadUrl'] || null;
 }
 const blobCache = new Map();
+/** Get a file's bytes. Tries the pre-signed link, then the /content endpoint, then (images) the largest thumbnail. */
 export async function getBlob(itemId) {
   if (blobCache.has(itemId)) return blobCache.get(itemId);
-  const p = (async () => { const u = await downloadUrl(itemId); const r = await fetch(u); if (!r.ok) throw new Error('Download failed'); return r.blob(); })();
+  const p = (async () => {
+    const r = await R();
+    const errs = [];
+    try { const u = await downloadUrl(itemId); if (u) { const res = await fetch(u); if (res.ok) return await res.blob(); errs.push('link ' + res.status); } else errs.push('no link'); } catch (e) { errs.push('link ' + e.message); }
+    try { const res = await gfetch(`/drives/${r.driveId}/items/${itemId}/content`, { raw: true }); if (res.ok) return await res.blob(); errs.push('content ' + res.status); } catch (e) { errs.push('content ' + e.message); }
+    try { const j = await gfetch(`/drives/${r.driveId}/items/${itemId}/thumbnails/0/c2400x2400`); if (j?.url) { const res = await fetch(j.url); if (res.ok) { const b = await res.blob(); b.isThumbnail = true; return b; } } } catch (e) { errs.push('thumb ' + e.message); }
+    throw new Error('Could not download (' + errs.join(', ') + ')');
+  })();
   blobCache.set(itemId, p);
   p.catch(() => blobCache.delete(itemId));
   return p;
+}
+/** Big image URL for showing (works even where downloads are blocked). */
+export async function largeImageUrl(itemId) {
+  const r = await R();
+  try { const j = await gfetch(`/drives/${r.driveId}/items/${itemId}/thumbnails/0/c2400x2400`); return j?.url || null; } catch { return null; }
 }
 export async function thumbnail(itemId) {
   const r = await R();
