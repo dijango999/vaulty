@@ -498,41 +498,70 @@ async function readContent(d, onStatus) {
   return before !== JSON.stringify([d.type, d.category, d.personId, d.country, d.title, d.expiryDate]);
 }
 
-/** Read every document's contents (resumable). Renames/moves files whose owner or type changed. */
-async function readAllContents(onlyUnclear) {
+// ---------------------------------------------------------------- KEEP SCREEN ON
+const awake = { n: 0, lock: null, video: null };
+async function grabLock() { try { if (document.visibilityState === 'visible' && navigator.wakeLock && !awake.lock) { awake.lock = await navigator.wakeLock.request('screen'); awake.lock.addEventListener?.('release', () => { awake.lock = null; }); } } catch { awake.lock = null; } }
+/** Keep the screen from switching off while long work runs (Wake Lock + silent-video fallback for iPhone). */
+function keepAwake() {
+  if (awake.n++ > 0) return;
+  if (!awake.video) { const v = document.createElement('video'); v.src = 'keepawake.mp4'; v.muted = true; v.loop = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', ''); v.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0.01;pointer-events:none;bottom:0;left:0'; document.body.appendChild(v); awake.video = v; }
+  awake.video.play().catch(() => {});
+  grabLock();
+}
+function letSleep() {
+  if (--awake.n > 0) return; awake.n = 0;
+  try { awake.lock?.release(); } catch {} awake.lock = null;
+  try { awake.video?.pause(); } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (awake.n > 0 && document.visibilityState === 'visible') { grabLock(); awake.video?.play().catch(() => {}); } });
+
+// ---------------------------------------------------------------- READ CONTENTS (runs behind, while you use the app)
+const reading = { on: false, stop: false, n: 0, total: 0, changed: 0, current: '', t0: 0 };
+function readBar() {
+  let el = document.getElementById('readbar');
+  if (!reading.on) { el?.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'readbar'; el.className = 'readbar'; document.body.appendChild(el); }
+  const eta = reading.n ? Math.round(((Date.now() - reading.t0) / reading.n) * (reading.total - reading.n) / 60000) : null;
+  el.innerHTML = `<div class="rb-ring" style="--p:${Math.round(reading.n / Math.max(1, reading.total) * 100)}"><span>📖</span></div>
+    <div class="grow" style="min-width:0"><b>Reading ${reading.n} / ${reading.total}</b><div class="tiny" style="opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${reading.stop ? 'Pausing…' : `${reading.changed} improved${eta ? ' · ~' + eta + ' min left' : ''} · screen stays on`}</div></div>
+    <button class="bag-clear" id="rb_stop" title="Pause">⏸</button>`;
+  el.querySelector('#rb_stop').onclick = () => { reading.stop = true; LS.set('readingActive', false); readBar(); };
+}
+/** Read every document's contents (resumable, runs in the background of the app). Renames/moves files whose owner or type changed. */
+async function readAllContents(onlyUnclear, quiet) {
+  if (reading.on) return toast('Already reading – see the bar at the bottom');
   const todo = vault.docs.filter((d) => !d.content && d.itemId && (isImg(d.name) || isPdf(d.name)) && (!onlyUnclear || d.unsure || GENERIC_TITLE.test(d.title)) && d.type !== 'vehicle_photo' && d.type !== 'photo');
-  if (!todo.length) return toast('All documents have been read ✔︎');
-  // easy first: PDFs with text, then scans
-  todo.sort((a, b) => (isPdf(b.name) - isPdf(a.name)) || (a.size || 0) - (b.size || 0));
-  let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
-  const s = sheet(`<b style="font-size:19px">📖 Reading your documents</b>
-    <p class="small muted">Vaulty is looking inside ${todo.length} documents on this device – nothing is uploaded. Keep the app open; you can pause and continue later. (Tip: it's faster on a computer – open Vaulty in a browser there.)</p>
-    <div class="progress" style="margin:12px 0"><i id="rd_b" style="width:0"></i></div><p class="small" id="rd_t"></p><p class="tiny muted" id="rd_s"></p>
-    <button class="btn light block" id="rd_stop">Pause</button>`);
-  let stop = false, n = 0, changed = 0; const t0 = Date.now();
-  s.querySelector('#rd_stop').onclick = () => { stop = true; s.querySelector('#rd_stop').textContent = 'Pausing…'; };
-  for (const d of todo) {
-    if (stop || !document.body.contains(s)) break;
-    const beforeFolder = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' }, d.personId), beforeName = d.name;
-    s.querySelector('#rd_t').textContent = `${n + 1} / ${todo.length}: ${d.title}`;
-    try {
-      if (await readContent(d, (m) => (s.querySelector('#rd_s').textContent = m))) {
-        changed++;
-        const folder = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' }, d.personId);
-        const want = d.titleLocked ? undefined : safeName(d.title) + extOf(d.name);
-        if (folder !== beforeFolder || (want && want !== beforeName)) { const it = await OD.relocate(d.itemId, folder, want).catch(() => null); if (it) { d.name = it.name || d.name; d.path = `${folder}/${d.name}`; } }
-      }
-    } catch (e) { d.content = { method: 'error', at: new Date().toISOString(), error: e.message }; }
-    n++;
-    s.querySelector('#rd_b').style.width = Math.round(n / todo.length * 100) + '%';
-    const eta = Math.round(((Date.now() - t0) / n) * (todo.length - n) / 60000);
-    s.querySelector('#rd_s').textContent = `${changed} improved so far${eta > 0 ? ' · about ' + eta + ' min left' : ''}`;
-    if (n % 10 === 0) await save();
+  if (!todo.length) { LS.set('readingActive', false); if (!quiet) toast('All documents have been read ✔︎'); return; }
+  todo.sort((a, b) => (isPdf(b.name) - isPdf(a.name)) || (a.size || 0) - (b.size || 0)); // easy first
+  Object.assign(reading, { on: true, stop: false, n: 0, total: todo.length, changed: 0, t0: Date.now() });
+  LS.set('readingActive', true);
+  keepAwake();
+  if (!quiet) toast('📖 Reading in the background – keep using Vaulty. The screen will stay on.');
+  readBar();
+  try {
+    for (const d of todo) {
+      if (reading.stop) break;
+      if (d.content) { reading.n++; continue; }
+      const beforeFolder = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' }, d.personId), beforeName = d.name;
+      reading.current = d.title;
+      try {
+        if (await readContent(d, () => {})) {
+          reading.changed++;
+          const folder = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' }, d.personId);
+          const want = d.titleLocked ? undefined : safeName(d.title) + extOf(d.name);
+          if (folder !== beforeFolder || (want && want !== beforeName)) { const it = await OD.relocate(d.itemId, folder, want).catch(() => null); if (it) { d.name = it.name || d.name; d.path = `${folder}/${d.name}`; } }
+        }
+      } catch (e) { d.content = { method: 'error', at: new Date().toISOString(), error: e.message }; }
+      reading.n++; readBar();
+      if (reading.n % 10 === 0) await save().catch(() => {});
+    }
+  } finally {
+    const done = !reading.stop;
+    reading.on = false; readBar(); letSleep(); stopReader();
+    if (done) LS.set('readingActive', false);
+    await save(`📖 Read ${reading.n} documents – ${reading.changed} improved${done ? '' : ' (paused – tap “Read documents” to continue)'}`).catch(() => {});
+    if (!document.querySelector('.sheet-bg')) render();
   }
-  await save(`📖 Read ${n} documents – ${changed} improved`);
-  try { await lock?.release(); } catch {}
-  stopReader();
-  s.close(); render();
 }
 
 // ---------------------------------------------------------------- RE-SCAN EVERYTHING
@@ -1942,7 +1971,7 @@ async function runImport(list, box) {
   named.forEach((n) => { n.x.c.title = n.title; });
   const used = new Set((vault.pending || []).map((p) => (p.folder + '/' + p.name).toLowerCase()));
   vault.pending ||= [];
-  let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  keepAwake();
   box.innerHTML = `<div class="card"><b id="ip">Sending to OneDrive…</b><div class="progress" style="margin:12px 0"><i id="ib" style="width:0"></i></div><div class="small muted" id="il"></div>
     <p class="tiny muted">OneDrive copies the files on its own servers. Keep Vaulty open for this first step (about ${Math.max(1, Math.round(list.length / 250))} min) – after that it continues even if your phone locks.</p><button class="btn light block" id="stop" style="margin-top:8px">Pause</button></div>`;
   let stop = false; $('#stop').onclick = () => { stop = true; $('#stop').textContent = 'Pausing…'; };
@@ -1976,7 +2005,7 @@ async function runImport(list, box) {
     $('#ip').textContent = 'OneDrive is copying… checking which files are done';
     await finishPending((done, left) => { $('#il').textContent = `${done} ready · ${left} still copying`; });
   }
-  try { await lock?.release(); } catch {}
+  letSleep();
   const left = (vault.pending || []).length;
   if (!stop && !left) { vault.settings ||= {}; vault.settings.importedAt = new Date().toISOString(); await save(); }
   markLatest(vault.docs);
@@ -2227,6 +2256,7 @@ async function boot() {
     checkSharedInbox().catch(() => {});
     if ((vault.pending || []).length) finishPending(() => {}, 3).then(() => { if (!vault.pending.length) { (vault.settings ||= {}).importedAt ||= new Date().toISOString(); save(`Import finished – ${vault.docs.length} documents 🎉`); } render(); }).catch(() => {});
     setTimeout(remindOnOpen, 800);
+    if (LS.get('readingActive') && mode() === 'owner') setTimeout(() => readAllContents(false, true), 2500);
   } catch (e) {
     if (e.message === 'NOT_SIGNED_IN') return welcome();
     if (e.message === 'NO_SHARE_LINK') return welcome('Paste the sharing link to join a family vault.');
