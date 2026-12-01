@@ -32,12 +32,33 @@ const catLabel = (id) => vault?.settings?.labels?.[id] || CAT[id]?.label || 'Oth
 const groupLabel = (name) => (name && vault?.settings?.groupNames?.[name]) || name;
 function person(id) { return vault?.people.find((p) => p.id === id); }
 function initials(n) { return (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase(); }
-function avatar(p, sm) { return `<div class="av${sm ? ' sm' : ''}" style="background:${esc(p?.color || '#94a3b8')}">${esc(initials(p?.name || 'Family'))}</div>`; }
+/** The passport photo shown as a member's picture: chosen one, else the newest passport-size photo. */
+function photoDocOf(p) {
+  if (!p || !vault) return null;
+  if (p.photoDocId) { const d = vault.docs.find((x) => x.id === p.photoDocId); if (d) return d; }
+  return vault.docs.filter((d) => d.personId === p.id && d.type === 'photo' && isImg(d.name) && !/sign/i.test(d.name + d.title))
+    .sort((x, y) => String(y.year || '').localeCompare(String(x.year || '')) || (y.modified || '').localeCompare(x.modified || ''))[0] || null;
+}
+function avatar(p, sm) {
+  const ph = photoDocOf(p);
+  return `<div class="av${sm ? ' sm' : ''}" style="background:${esc(p?.color || '#94a3b8')}"${ph?.itemId ? ` data-avatar="${esc(ph.itemId)}"` : ''}>${esc(initials(p?.name || 'Family'))}</div>`;
+}
+const avatarCache = new Map();
+function hydrateAvatars(root = document) {
+  root.querySelectorAll('[data-avatar]').forEach(async (el) => {
+    const id = el.dataset.avatar; el.removeAttribute('data-avatar');
+    if (!avatarCache.has(id)) avatarCache.set(id, OD.thumbnail(id));
+    const u = await avatarCache.get(id);
+    if (u) { el.style.backgroundImage = `url("${u}")`; el.style.backgroundSize = 'cover'; el.style.backgroundPosition = 'center 20%'; el.textContent = ''; }
+  });
+}
 const self = () => vault?.people.find((p) => p.relation === 'self');
 
 function stat(d) { return statusOf(d); }
 function badge(d) {
   const s = stat(d), n = daysLeft(d);
+  if (soldOf(d)) return `<span class="badge b-old">Sold</span>`;
+  if (d.noRemind && (s === 'expired' || s === 'expiring')) return `<span class="badge b-old">🔕</span>`;
   if (s === 'expired') return `<span class="badge b-exp">Expired</span>`;
   if (s === 'expiring') return `<span class="badge b-soon">${n} days left</span>`;
   if (s === 'old') return `<span class="badge b-old">Archived</span>`;
@@ -86,7 +107,7 @@ async function render() {
   window.scrollTo(0, 0);
   const fn = routes[name || 'home'] || routes.home;
   await fn(...rest.map(decodeURIComponent));
-  drawBagBar();
+  drawBagBar(); hydrateAvatars();
 }
 addEventListener('hashchange', render);
 
@@ -451,6 +472,83 @@ async function deleteDocs(docs) {
 }
 
 
+
+// ---------------------------------------------------------------- RE-SCAN EVERYTHING
+const GENERIC_TITLE = /(^|– )(Document|Note|Receipt \/ Invoice|Application \/ Form)( – \d{4}.*)?$|^Family – /;
+/** Re-read every document's original file/folder name with today's family, rules and names; fix owner, type, country, name and folder. */
+async function rescanAll() {
+  const rules = vault.settings?.rules || {};
+  const plan = [];
+  for (const d of vault.docs) {
+    const path = d.source?.path || d.path || d.name;
+    const c = classify({ path, size: d.size, modified: d.modified }, vault.people, rules);
+    if (c.skip) continue;
+    const n = { ...d };
+    if (!d.typeLocked && !d.ai?.at) { n.type = c.type; n.category = c.category; }
+    if (!d.personLocked) n.personId = c.personId || null;
+    if (!d.countryLocked && !d.ai?.at) n.country = c.country || d.country || '';
+    n.vehicle = c.vehicle?.name || d.vehicle || null;
+    n.property = n.category === 'property' ? propName(path) || d.property : d.property;
+    n.year = d.issueDate ? +d.issueDate.slice(0, 4) : c.year || d.year;
+    n.old = c.old;
+    plan.push({ d, n, title: d.titleLocked ? d.title : (d.ai?.title_fixed && d.ai?.at ? d.title : titleFor(path, { ...n, vehicle: n.vehicle }, n.personId)), sortKey: (n.issueDate || n.expiryDate || n.year || '') + (d.modified || '') + path });
+  }
+  numberSeries(plan.filter((p) => !p.d.titleLocked));
+  const changes = plan.filter((p) => p.title !== p.d.title || p.n.personId !== p.d.personId || p.n.category !== p.d.category || p.n.country !== p.d.country || p.n.type !== p.d.type || p.n.property !== p.d.property);
+  const unclear = plan.filter((p) => GENERIC_TITLE.test(p.title) && (isImg(p.d.name) || isPdf(p.d.name)) && !p.d.private);
+  const moved = changes.filter((p) => p.n.personId !== p.d.personId || p.n.category !== p.d.category || p.n.property !== p.d.property).length;
+  const s = sheet(`<b style="font-size:19px">🔍 Re-scan all documents</b>
+    <p class="small muted">Using your family members, nicknames and rules as they are now.</p>
+    <table class="mini"><tr><td>Documents checked</td><td>${plan.length}</td></tr><tr><td>Get a better name</td><td>${changes.filter((p) => p.title !== p.d.title).length}</td></tr><tr><td>Move to the right person / folder</td><td>${moved}</td></tr><tr><td>Still unclear from the file name</td><td>${unclear.length}</td></tr></table>
+    ${changes.length ? `<details class="card" style="margin-top:10px"><summary>Preview changes</summary><div class="list" style="margin-top:8px">${changes.slice(0, 40).map((p) => `<div class="small"><span class="muted">${esc(p.d.title)}</span><br>→ <b>${esc(p.title)}</b>${p.n.personId !== p.d.personId ? ` <span class="badge b-ok">${esc(person(p.n.personId)?.name.split(' ')[0] || 'Household')}</span>` : ''}</div>`).join('')}${changes.length > 40 ? `<p class="small muted">…and ${changes.length - 40} more</p>` : ''}</div></details>` : ''}
+    <div class="progress" style="margin:12px 0;display:none" id="rs_p"><i style="width:0"></i></div>
+    ${changes.length ? `<button class="btn block" id="rs_go">Apply ${changes.length} changes</button>` : '<p class="small">✔︎ Names and folders already match.</p>'}
+    ${unclear.length ? `<div class="note" style="margin-top:10px">🤔 <b>${unclear.length} documents</b> have names like “20251113065506.pdf” – the file name says nothing. ${AI.aiEnabled() ? 'AI can read them (Malayalam too) and name them.' : 'Turn on the free AI in <b>More → Free AI</b> and Vaulty can read them and name them.'}</div>
+      ${AI.aiEnabled() ? `<button class="btn ghost block" id="rs_ai">✨ Read ${unclear.length} unclear documents with AI</button>` : `<button class="btn ghost block" onclick="location.hash='#/review'">Sort them myself</button>`}` : ''}`);
+  const go = s.querySelector('#rs_go');
+  if (go) go.onclick = async () => {
+    go.disabled = true; s.querySelector('#rs_p').style.display = 'block';
+    let n = 0; const q = [...changes];
+    const work = async () => {
+      while (q.length) {
+        const p = q.shift(); const d = p.d;
+        const moveFolder = p.n.personId !== d.personId || p.n.category !== d.category || p.n.property !== d.property || p.n.vehicle !== d.vehicle;
+        Object.assign(d, { type: p.n.type, category: p.n.category, personId: p.n.personId, country: p.n.country, vehicle: p.n.vehicle, property: p.n.property, year: p.n.year, title: p.title, updated: new Date().toISOString() });
+        d.unsure = isUnsure({ ...d, typeFromFolder: false }) && !d.personLocked;
+        try {
+          const wantName = safeName(d.title) + extOf(d.name);
+          if (moveFolder || wantName !== d.name) {
+            const folder = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' || d.old }, d.personId);
+            const it = await OD.relocate(d.itemId, folder, wantName !== d.name ? wantName : undefined);
+            d.name = it.name || d.name; d.path = `${folder}/${d.name}`;
+          }
+        } catch (err) { console.warn('rescan move', err); }
+        n++; s.querySelector('#rs_p i').style.width = Math.round(n / changes.length * 100) + '%'; go.textContent = `Fixing ${n} / ${changes.length}…`;
+        if (n % 40 === 0) await save();
+      }
+    };
+    await Promise.all([work(), work(), work(), work()]);
+    await save(`✨ ${n} documents fixed`); s.close(); render();
+  };
+  const ai = s.querySelector('#rs_ai');
+  if (ai) ai.onclick = async () => {
+    if (!LS.get('aiRead', false)) { if (!confirm('Reading documents sends each unclear file to Google Gemini (free tier – Google may use it to improve its products). Documents marked 🔒 Private are skipped. Continue?')) return; LS.set('aiRead', true); }
+    ai.disabled = true; let n = 0;
+    for (const p of unclear) {
+      ai.textContent = `Reading ${++n} / ${unclear.length}… (keep the app open)`;
+      try {
+        const before = { personId: p.d.personId, category: p.d.category };
+        await aiReadDoc(p.d, true);
+        p.d.unsure = false;
+        if (before.personId !== p.d.personId || before.category !== p.d.category) await OD.relocate(p.d.itemId, folderFor({ ...p.d, vehicle: p.d.vehicle ? { name: p.d.vehicle } : null }, p.d.personId)).catch(() => {});
+      } catch (e) { if (/limit/i.test(e.message)) { toast('Free AI limit reached – waiting a minute…'); await sleep(60000); } }
+      if (n % 10 === 0) await save();
+      await sleep(4200);
+    }
+    await save('✨ Unclear documents named by AI'); s.close(); render();
+  };
+}
+
 // ---------------------------------------------------------------- RENAME categories, properties, vehicles
 /** Rename every vault folder called `oldName` (any depth under files/) to `newName`. */
 async function renameFolders(oldName, newName, onTick = () => {}) {
@@ -579,7 +677,7 @@ route('home', async () => {
   const KEY = ['passport', 'emirates_id', 'visa', 'driving_license', 'health_insurance', 'vehicle_registration', 'vehicle_insurance', 'tenancy'];
   const attention = live.filter((d) => KEY.includes(d.type) && ['expired', 'expiring'].includes(stat(d)))
     .sort((a, b) => (a.expiryDate || '').localeCompare(b.expiryDate || ''));
-  const noExpiry = live.filter((d) => ['passport', 'emirates_id', 'visa', 'driving_license'].includes(d.type) && !d.expiryDate && !d.superseded).length;
+  const noExpiry = live.filter((d) => ['passport', 'emirates_id', 'visa', 'driving_license'].includes(d.type) && !d.expiryDate && !d.superseded && !muted(d)).length;
   const quick = me ? ['passport', 'emirates_id', 'visa', 'driving_license', 'aadhaar', 'pan']
     .map((t) => vault.docs.filter((d) => d.personId === me.id && d.type === t && stat(d) !== 'old').sort((a, b) => (b.expiryDate || b.year || '').toString().localeCompare((a.expiryDate || a.year || '').toString()))[0]).filter(Boolean) : [];
   const counts = Object.fromEntries(CATEGORIES.map((c) => [c.id, vault.docs.filter((d) => d.category === c.id).length]));
@@ -592,6 +690,7 @@ route('home', async () => {
     <button class="iconbtn" id="addBtn" title="Add document">＋</button></div>
   <div class="search"><span>🔎</span><input id="q" placeholder="Search… passport, ആധാർ, car insurance" enterkeyhint="search"></div>
   <div id="sres"></div>
+  ${(() => { const g = vault.docs.filter((d) => GENERIC_TITLE.test(d.title) || /^[A-Z0-9 _-]{10,}$/.test(d.title)).length; return g > 5 ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" id="homeRescan"><b>🔍 ${g} documents have unclear names</b><span class="small">Tap to re-scan and fix names & folders</span></button>` : ''; })()}
   ${(() => { const hh = vault.docs.filter((d) => !d.personId).length; return vault.docs.length > 20 && hh / vault.docs.length > 0.6 ? `<button class="alert amber" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/more/family'"><b>👨‍👩‍👧‍👦 ${hh} documents aren't linked to a person yet</b><span class="small">Add your family (or load the setup file), then Vaulty sorts them</span></button>` : ''; })()}
   ${(() => { const n = dupGroups().length; return n ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/dupes'"><b>📑 ${n} possible duplicate${n > 1 ? 's' : ''}</b><span class="small">Same document saved more than once – check & tidy</span></button>` : ''; })()}
   ${vault.docs.some((d) => d.unsure) ? `<button class="alert amber" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/review'"><b>🤔 ${vault.docs.filter((d) => d.unsure).length} documents need sorting</b><span class="small">Tell Vaulty whose they are and where they go</span></button>` : ''}
@@ -610,6 +709,7 @@ route('home', async () => {
   wireDocs(); wireUp();
   quick.slice(0, 3).forEach(prefetch);
   $('#addBtn').onclick = () => addDocument();
+  const hrs = $('#homeRescan'); if (hrs) hrs.onclick = rescanAll;
   $('#refBtn').onclick = (e) => refreshVault(e.currentTarget);
   app.querySelectorAll('[data-quick]').forEach((b) => (b.onclick = async () => {
     if (b.dataset.quick === 'scan') { const f = await openScanner(); if (f) addDocument([f]); }
@@ -805,14 +905,18 @@ function browseCat(cid, sub) {
       const v = rows.find((r) => r.name === sub);
       const vs = v ? v.ds.filter((d) => state.showOld || stat(d) !== 'old') : [];
       body = v ? groupHtml(sortDocs(vs), (d) => TYPES[d.type]?.label || 'Other') : '';
-      app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">${esc(sub)}</h1><button class="iconbtn" id="renV" title="Rename">✎</button></div><div class="chips">${sortChips()}${v ? oldToggle(v.ds) : ''}</div>${body}`;
+      const sold = vault.settings?.sold?.['v:' + sub];
+      app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">${esc(sub)}</h1><button class="iconbtn" id="renV" title="Rename">✎</button></div>
+        <div class="row" style="margin:4px 0 10px"><span class="grow small muted">${sold ? `Sold / not ours since ${fmtDate(sold)} – no reminders` : 'Reminders on for its insurance & registration'}</span><button class="btn ${sold ? 'ghost' : 'light'}" id="soldV">${sold ? '↺ Still ours' : '🏷️ Mark as sold'}</button></div>
+        <div class="chips">${sortChips()}${v ? oldToggle(v.ds) : ''}</div>${body}`;
+      $('#soldV').onclick = () => markSold('v', sub, !sold);
       const ot = $('#oldT'); if (ot) ot.onclick = () => { state.showOld = !state.showOld; render(); };
       $('#renV').onclick = async () => { const nv = await renameGroup('vehicle', sub); if (nv) location.hash = '#/browse/cat/vehicle/' + encodeURIComponent(nv); };
       wireSort(); return wireDocs();
     }
-    body = `<p class="muted small">${rows.filter((r) => r.name !== 'Other').length} vehicles in your history. Tap one for its papers.</p><div class="timeline">${rows.map((r) => `<div class="tl"><button class="folder" onclick="location.hash='#/browse/cat/vehicle/${encodeURIComponent(r.name)}'"><span style="font-size:26px">${/\/bike\//i.test(r.ds[0].source?.path || '') || /bike|motor|bmw|pulsar|honda (cb|nx|cbr)|yamaha|royal enfield|ktm|ducati|activa|aviator/i.test(r.name) ? '🏍️' : '🚗'}</span><div class="grow"><b>${esc(r.name)}</b><div class="small muted">${COUNTRY[r.country] || ''} · ${isFinite(r.from) ? (r.from === r.to ? r.from : r.from + '–' + r.to) : ''} · ${r.ds.length} files${r.ins?.expiryDate ? ' · insurance to ' + fmtDate(r.ins.expiryDate) : ''}</div></div>›</button></div>`).join('')}</div>`;
+    body = `<p class="muted small">${rows.filter((r) => r.name !== 'Other').length} vehicles in your history. Tap one for its papers.</p><div class="timeline">${rows.map((r) => `<div class="tl"><button class="folder" onclick="location.hash='#/browse/cat/vehicle/${encodeURIComponent(r.name)}'"><span style="font-size:26px">${/\/bike\//i.test(r.ds[0].source?.path || '') || /bike|motor|bmw|pulsar|honda (cb|nx|cbr)|yamaha|royal enfield|ktm|ducati|activa|aviator/i.test(r.name) ? '🏍️' : '🚗'}</span><div class="grow"><b>${esc(r.name)}</b>${vault.settings?.sold?.['v:' + r.name] ? ' <span class="badge b-old">Sold</span>' : ''}<div class="small muted">${COUNTRY[r.country] || ''} · ${isFinite(r.from) ? (r.from === r.to ? r.from : r.from + '–' + r.to) : ''} · ${r.ds.length} files${r.ins?.expiryDate ? ' · insurance to ' + fmtDate(r.ins.expiryDate) : ''}</div></div>›</button></div>`).join('')}</div>`;
   } else if (cid === 'property') {
-    body = shown.length ? groupHtml(shown, (d) => { const p = d.property || propName(d.source?.path || '') || ''; return (d.country === 'AE' ? '🏙️ ' : '🏡 ') + esc(p || 'Other property papers') + (p ? ` <small data-rengrp="${esc(p)}" data-kind="property">✎ Rename</small>` : ''); }) : '<div class="empty"><div class="e">🫙</div>Nothing here yet</div>';
+    body = shown.length ? groupHtml(shown, (d) => { const p = d.property || propName(d.source?.path || '') || ''; return (d.country === 'AE' ? '🏙️ ' : '🏡 ') + esc(p || 'Other property papers') + (p ? ` <small data-rengrp="${esc(p)}" data-kind="property">✎ Rename</small> <small data-soldp="${esc(p)}">${vault.settings?.sold?.['p:' + p] ? '↺ Still ours' : '🏷️ No longer ours'}</small>` : ''); }) : '<div class="empty"><div class="e">🫙</div>Nothing here yet</div>';
   } else {
     body = shown.length ? groupHtml(shown, (d) => person(d.personId)?.name || '🏠 Household') : '<div class="empty"><div class="e">🫙</div>Nothing here yet</div>';
   }
@@ -821,6 +925,7 @@ function browseCat(cid, sub) {
   const t = $('#oldT'); if (t) t.onclick = () => { state.showOld = !state.showOld; render(); };
   const rc = $('#renCat'); if (rc) rc.onclick = () => renameCategory(cid);
   app.querySelectorAll('[data-rengrp]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); renameGroup(b.dataset.kind, b.dataset.rengrp); }));
+  app.querySelectorAll('[data-soldp]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); markSold('p', b.dataset.soldp, !vault.settings?.sold?.['p:' + b.dataset.soldp]); }));
   wireSort(); wireDocs();
 }
 
@@ -847,7 +952,7 @@ function browseArchive() {
 }
 
 function browseExpiry() {
-  const ds = vault.docs.filter((d) => ['passport', 'emirates_id', 'visa', 'driving_license', 'health_insurance', 'vehicle_insurance', 'vehicle_registration', 'tenancy'].includes(d.type) && stat(d) !== 'old');
+  const ds = vault.docs.filter((d) => ['passport', 'emirates_id', 'visa', 'driving_license', 'health_insurance', 'vehicle_insurance', 'vehicle_registration', 'tenancy'].includes(d.type) && stat(d) !== 'old' && !muted(d));
   ds.sort((a, b) => (a.expiryDate || '9999').localeCompare(b.expiryDate || '9999'));
   app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">Expiry dates</h1></div>
   <p class="muted small">Open a document and tap <b>Edit</b> to add its expiry date${AI.aiReadEnabled() ? ', or <b>Read with AI</b> to fill it automatically' : ''}.</p>
@@ -905,6 +1010,7 @@ function sheet(html) {
   bg.innerHTML = `<div class="sheet"><div class="grab"></div>${html}</div>`;
   bg.addEventListener('click', (e) => { if (e.target === bg) close(); });
   document.body.appendChild(bg); document.body.style.overflow = 'hidden';
+  setTimeout(() => hydrateAvatars(bg), 0);
   const close = () => { bg.remove(); document.body.style.overflow = ''; };
   bg.close = close;
   const esc_ = (e) => { if (e.key === 'Escape') { close(); removeEventListener('keydown', esc_); } };
@@ -939,6 +1045,7 @@ function openDoc(id) {
       <button class="btn light" id="oldB">${stat(d) === 'old' ? '↺ Restore (make current)' : '🗄️ Archive'}</button>
       <button class="btn light" id="bagB">${bag.has(d.id) ? '✓ In share bag' : '🧺 Add to share bag'}</button>
       <button class="btn light" id="linkB">🔗 Copy link</button>
+      ${d.expiryDate || EXPIRY_TYPES.includes(d.type) ? `<button class="btn light" id="remB">${d.noRemind ? '🔔 Remind me again' : '🔕 Don\'t remind me'}</button>` : ''}
       <button class="btn danger" id="delB">🗑 Delete</button>
     </div>`);
   s.querySelector('[data-x]').onclick = s.close;
@@ -971,6 +1078,7 @@ function openDoc(id) {
   const pwe = s.querySelector('#pwSet'); if (pwe) pwe.onclick = () => { s.close(); unlockSheet([d]); };
   s.querySelector('#dlB').onclick = async () => downloadFile(await fileFor(d));
   s.querySelector('#edB').onclick = () => { s.close(); editDoc(d); };
+  const rb = s.querySelector('#remB'); if (rb) rb.onclick = async () => { if (d.noRemind) { d.noRemind = false; await save('🔔 Reminders on'); } else { s.close(); return muteDoc(d); } s.close(); render(); };
   s.querySelector('#delB').onclick = async () => { if (await deleteDocs([d])) s.close(); };
   s.querySelector('#bagB').onclick = (e) => { togglePick(d.id); e.target.textContent = bag.has(d.id) ? '✓ In share bag' : '🧺 Add to share bag'; };
   s.querySelector('#oldB').onclick = async () => {
@@ -1037,7 +1145,8 @@ async function aiReadDoc(d, quiet) {
   if (r.country) d.country = r.country;
   if (r.number) d.number = r.number;
   if (/^\d{4}-\d{2}-\d{2}$/.test(r.issue_date || '')) d.issueDate = r.issue_date;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(r.expiry_date || '')) { d.expiryDate = r.expiry_date; d.year = +r.expiry_date.slice(0, 4); }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(r.expiry_date || '')) d.expiryDate = r.expiry_date;
+  if (d.issueDate) d.year = +d.issueDate.slice(0, 4);
   if (r.vehicle && d.category === 'vehicle' && !d.vehicle) d.vehicle = r.vehicle;
   if (r.person_name) {
     const n = normalize(r.person_name);
@@ -1141,11 +1250,12 @@ function editDoc(d) {
     const newTitle = v('e_title').trim() || d.title;
     if (newTitle !== d.title) { d.titleLocked = true; renameFile(d, newTitle).catch(() => {}); }
     if (v('e_cty') !== (d.country || '')) d.countryLocked = true;
+    if (v('e_type') !== d.type || v('e_cat') !== d.category) d.typeLocked = true;
     Object.assign(d, { title: newTitle, personId: v('e_person') || null, type: v('e_type'), category: v('e_cat'), issueDate: v('e_issue'), expiryDate: v('e_exp'), number: v('e_num').trim(), country: v('e_cty'), status: v('e_status'), notes: v('e_notes').trim(), private: s.querySelector('#e_priv').checked, updated: new Date().toISOString() });
     if (s.querySelector('#e_veh')) d.vehicle = v('e_veh').trim();
     d.unsure = false;
     if (d.itemId && (before.personId !== d.personId || before.category !== d.category)) OD.moveInVault(d.itemId, folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' }, d.personId)).catch(() => {});
-    if (d.expiryDate) d.year = +d.expiryDate.slice(0, 4);
+    if (d.issueDate) d.year = +d.issueDate.slice(0, 4);
     s.close(); await save('Saved ✔︎'); render(); openDoc(d.id);
   };
   s.querySelector('#e_del').onclick = async () => { if (await deleteDocs([d])) s.close(); };
@@ -1165,7 +1275,8 @@ function propName(path) {
 const firstName = (pid) => person(pid)?.name.split(' (')[0].split(' ')[0];
 /** Recognisable title for a document, e.g. "Shaheer – Passport – 2025" or "Al Shahir – Building Tax – 2025-26". */
 function titleFor(path, c, pid) {
-  return niceTitle({ path, type: c.type, country: c.country, personName: firstName(pid ?? c.personId), vehicle: c.vehicle?.name || c.vehicle, property: c.property || (c.category === 'property' || /tax|deed|tenancy|utility/.test(c.type) ? propName(path) : ''), year: c.year });
+  const familyWords = (vault?.people || []).flatMap((p) => normalize(p.name.split(' (')[0]).split(' ')).filter((w) => w.length > 2);
+  return niceTitle({ path, type: c.type, country: c.country, familyWords, personName: firstName(pid ?? c.personId), vehicle: c.vehicle?.name || c.vehicle, property: c.property || (c.category === 'property' || /tax|deed|tenancy|utility/.test(c.type) ? propName(path) : ''), year: c.year });
 }
 const extOf = (n, type = '') => (n.match(/\.[a-z0-9]+$/i) || [/pdf/.test(type) ? '.pdf' : '.jpg'])[0].toLowerCase().replace('.jpeg', '.jpg');
 
@@ -1239,7 +1350,7 @@ function addDocument(initial) {
           d.title = typedTitle ? typedTitle + (files.length > 1 ? ' ' + (i + 1) : '') : titleFor(f.name, { ...cc, year: new Date().getFullYear() }, pid) + (files.length > 1 ? ` (${i + 1} of ${files.length})` : '');
           if (typedTitle) d.titleLocked = true;
           if (!typedTitle) await renameFile(d, d.title).catch(() => {});
-          d.expiryDate = s.querySelector('#a_exp').value; d.personLocked = !!pid; d.year = d.expiryDate ? +d.expiryDate.slice(0, 4) : new Date().getFullYear();
+          d.expiryDate = s.querySelector('#a_exp').value; d.personLocked = !!pid; d.year = new Date().getFullYear();
           d.hash = it.file?.hashes?.quickXorHash || it.file?.hashes?.sha1Hash || '';
           const twin = d.hash && vault.docs.find((x) => x.hash === d.hash);
           if (twin) toast(`📑 This is the same file as “${twin.title}” – see Duplicates`, 5000);
@@ -1291,10 +1402,12 @@ const daysTo = (d) => Math.round((new Date(d + 'T00:00:00') - new Date(todayStr(
 const EXPIRY_TYPES = ['passport', 'emirates_id', 'visa', 'driving_license', 'health_insurance', 'vehicle_insurance', 'vehicle_registration', 'tenancy', 'insurance', 'travel_insurance'];
 
 /** Everything coming up: document expiries + your tax/bill reminders, sorted by date. */
+const soldOf = (d) => (d.vehicle && vault.settings?.sold?.['v:' + d.vehicle]) || (d.property && vault.settings?.sold?.['p:' + d.property]) || null;
+const muted = (d) => d.noRemind || !!soldOf(d);
 function upcoming(windowDays = 60) {
   const out = [];
   for (const d of vault.docs) {
-    if (!d.expiryDate || !EXPIRY_TYPES.includes(d.type) || stat(d) === 'old') continue;
+    if (!d.expiryDate || !EXPIRY_TYPES.includes(d.type) || stat(d) === 'old' || muted(d)) continue;
     const n = daysTo(d.expiryDate);
     if (n <= windowDays) out.push({ kind: 'expiry', id: d.id, title: d.title, date: d.expiryDate, days: n, icon: CAT[d.category]?.icon || '📄', who: person(d.personId)?.name });
   }
@@ -1308,10 +1421,11 @@ function upcoming(windowDays = 60) {
 function dueLabel(n) { return n < 0 ? `${-n} day${n === -1 ? '' : 's'} overdue` : n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`; }
 function upRow(u) {
   const cls = u.days < 0 ? 'b-exp' : u.days <= 30 ? 'b-soon' : 'b-ok';
-  return `<button class="doc" data-up="${u.kind}:${esc(u.id)}"><div class="thumb">${u.icon}</div><div class="grow"><div class="t">${esc(u.title)}</div><div class="s">${u.kind === 'expiry' ? 'Expires' : 'Due'} ${fmtDate(u.date)}${u.who ? ' · ' + esc(u.who.split(' ')[0]) : ''}${u.amount ? ' · ' + esc(u.amount) : ''}</div></div><span class="badge ${cls}">${dueLabel(u.days)}</span></button>`;
+  return `<div class="doc" data-up="${u.kind}:${esc(u.id)}"><div class="thumb">${u.icon}</div><div class="grow"><div class="t">${esc(u.title)}</div><div class="s">${u.kind === 'expiry' ? 'Expires' : 'Due'} ${fmtDate(u.date)}${u.who ? ' · ' + esc(u.who.split(' ')[0]) : ''}${u.amount ? ' · ' + esc(u.amount) : ''}</div></div><span class="badge ${cls}">${dueLabel(u.days)}</span>${u.kind === 'expiry' ? `<button class="share" data-mute="${esc(u.id)}" title="Don't remind me" style="width:34px;height:34px;font-size:15px">🔕</button>` : ''}</div>`;
 }
 function wireUp(root = app) {
-  root.querySelectorAll('[data-up]').forEach((b) => (b.onclick = () => { const [k, id] = b.dataset.up.split(':'); k === 'expiry' ? openDoc(id) : editReminder(vault.reminders.find((r) => r.id === id)); }));
+  root.querySelectorAll('[data-mute]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); muteDoc(vault.docs.find((d) => d.id === b.dataset.mute)); }));
+  root.querySelectorAll('[data-up]').forEach((b) => (b.onclick = (e) => { if (e.target.closest('[data-mute]')) return; const [k, id] = b.dataset.up.split(':'); k === 'expiry' ? openDoc(id) : editReminder(vault.reminders.find((r) => r.id === id)); }));
 }
 
 /** Suggest tax / renewal reminders from the documents already in the vault. */
@@ -1341,7 +1455,7 @@ function suggestions() {
   const veh = new Map();
   for (const d of vault.docs) if (d.category === 'vehicle' && d.vehicle) veh.set(d.vehicle, Math.max(veh.get(d.vehicle) || 0, +d.year || 0));
   for (const [v, yr] of veh) {
-    if (yr < y - 1) continue;
+    if (yr < y - 1 || vault.settings?.sold?.['v:' + v]) continue;
     const reg = vault.docs.filter((d) => d.vehicle === v && d.type === 'vehicle_registration' && d.expiryDate).sort((a, b) => b.expiryDate.localeCompare(a.expiryDate))[0];
     const ins = vault.docs.filter((d) => d.vehicle === v && d.type === 'vehicle_insurance' && d.expiryDate).sort((a, b) => b.expiryDate.localeCompare(a.expiryDate))[0];
     if (!reg && !have.has('reg:' + v)) sug.push({ key: 'reg:' + v, title: `${v} – registration / Mulkiya renewal`, category: 'renewal', repeat: 'yearly', due: '', note: 'Add the expiry date from the registration card.' });
@@ -1404,13 +1518,28 @@ async function markPaid(r) {
   if (confirm('Add the payment receipt to Vaulty now?')) addDocument();
 }
 
+
+/** Stop reminders for one document – asks if the whole car/property was sold. */
+async function muteDoc(d) {
+  if (!d) return;
+  if (d.vehicle && confirm(`Was the ${d.vehicle} sold / no longer yours?\n\nOK = mark the whole vehicle as sold (no reminders for any of its papers)\nCancel = just stop reminding about this one document`)) return markSold('v', d.vehicle, true);
+  if (d.property && d.category === 'property' && confirm(`Is ${d.property} no longer yours (sold / moved out)?\n\nOK = no reminders for any of its papers\nCancel = just this document`)) return markSold('p', d.property, true);
+  d.noRemind = true; d.updated = new Date().toISOString();
+  await save('🔕 No more reminders for this one'); render();
+}
+async function markSold(kind, name, on) {
+  vault.settings ||= {}; vault.settings.sold ||= {};
+  if (on) vault.settings.sold[kind + ':' + name] = new Date().toISOString().slice(0, 10); else delete vault.settings.sold[kind + ':' + name];
+  await save(on ? `${name} marked as ${kind === 'v' ? 'sold' : 'no longer owned'} – reminders off` : `${name} is active again`); render();
+}
+
 function calendarExport() {
   const f = (d) => d.replace(/-/g, '');
   const ev = [];
   const esc2 = (t) => String(t).replace(/[,;\\]/g, (c) => '\\' + c).replace(/\n/g, '\\n');
   const alarm = (days) => days.map((n) => `BEGIN:VALARM\r\nTRIGGER:-P${n}D\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nEND:VALARM`).join('\r\n');
   for (const d of vault.docs) {
-    if (!d.expiryDate || !EXPIRY_TYPES.includes(d.type) || stat(d) === 'old' || daysTo(d.expiryDate) < -1) continue;
+    if (!d.expiryDate || !EXPIRY_TYPES.includes(d.type) || stat(d) === 'old' || muted(d) || daysTo(d.expiryDate) < -1) continue;
     ev.push(`BEGIN:VEVENT\r\nUID:exp-${d.id}@vaulty\r\nDTSTAMP:${f(todayStr())}T000000Z\r\nDTSTART;VALUE=DATE:${f(d.expiryDate)}\r\nSUMMARY:${esc2('⚠️ Expires: ' + d.title)}\r\nDESCRIPTION:${esc2('Renew in time. Open Vaulty to share the current copy.')}\r\n${alarm([60, 30, 7])}\r\nEND:VEVENT`);
   }
   for (const r of vault.reminders || []) {
@@ -1790,6 +1919,7 @@ route('more', async (sub) => {
   app.innerHTML = `<div class="top"><h1 class="grow">More</h1></div>
    <div class="card row">${avatar({ name: meInfo.displayName, color: '#0f766e' })}<div class="grow"><b>${esc(meInfo.displayName || '')}</b><div class="small muted">${esc(meInfo.mail || meInfo.userPrincipalName || '')} · ${mode() === 'member' ? 'Family member' : 'Vault owner'}</div></div></div>
    <h2>Vault</h2><div class="list">
+     <button class="folder" id="rescan" style="box-shadow:0 0 0 2px var(--pri)"><span style="font-size:24px">🔍</span><div class="grow"><b>Re-scan all documents</b><div class="small muted">Fix names, owners, countries and folders in one go</div></div>›</button>
      <button class="folder" onclick="location.hash='#/import'"><span style="font-size:24px">📥</span><div class="grow"><b>${vault.settings?.importedAt ? 'Import done ✓' : 'Import from OneDrive'}</b><div class="small muted">${vault.settings?.importedAt ? 'Done ' + fmtDate(vault.settings.importedAt.slice(0, 10)) + ' · run again only to pick up new files from the old folder' : 'One-time copy of your existing documents (originals untouched)'}</div></div>›</button>
      <button class="folder" onclick="location.hash='#/reminders'"><span style="font-size:24px">🔔</span><div class="grow"><b>Reminders</b><div class="small muted">Expiries, taxes, bills – add to calendar</div></div>›</button>
      <button class="folder" onclick="location.hash='#/more/family'"><span style="font-size:24px">👨‍👩‍👧‍👦</span><div class="grow"><b>Family members</b><div class="small muted">${vault.people.length} people · names, relations, nicknames</div></div>›</button>
@@ -1830,6 +1960,7 @@ route('more', async (sub) => {
   $('#empty').onclick = emptyVault;
   $('#upd').onclick = async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.update(); for (const k of await caches.keys()) if (k.startsWith('vaulty-v')) await caches.delete(k); } catch {} location.reload(); };
   $('#tidy').onclick = tidyNames;
+  $('#rescan').onclick = rescanAll;
   $('#rematch').onclick = rematchPeople;
   $('#locks').onclick = () => (vault.docs.some((d) => isPdf(d.name) && d.locked === undefined) ? findLockedPdfs() : unlockSheet(vault.docs.filter((d) => d.locked)));
   $('#shareV').onclick = () => {
@@ -1849,10 +1980,12 @@ function familyEditor() {
    <div class="list" id="fl">${vault.people.map((p, i) => `<div class="card">
      <div class="row">${avatar(p)}<div class="grow"><div class="field" style="margin:0"><input data-i="${i}" data-k="name" value="${esc(p.name)}"></div></div><input type="color" data-i="${i}" data-k="color" value="${esc(p.color || '#94a3b8')}" style="width:40px;height:40px;border:0;background:none"></div>
      <div class="row" style="margin-top:8px"><select data-i="${i}" data-k="relation" style="flex:1;padding:10px;border-radius:12px;border:1px solid var(--line);background:var(--card)">${['self', 'wife', 'husband', 'daughter', 'son', 'father', 'mother', 'brother', 'sister', 'family'].map((r) => `<option ${r === p.relation ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
-     <div class="field" style="margin:8px 0 0"><input data-i="${i}" data-k="aliases" value="${esc((p.aliases || []).join(', '))}" placeholder="nicknames, comma separated"></div></div>`).join('')}</div>
+     <div class="field" style="margin:8px 0 0"><input data-i="${i}" data-k="aliases" value="${esc((p.aliases || []).join(', '))}" placeholder="nicknames, comma separated"></div>
+     <button class="chip" data-photo="${i}" style="margin-top:8px">🖼️ ${photoDocOf(p) ? 'Change picture' : 'Choose picture'}</button></div>`).join('')}</div>
    <div class="btns" style="margin-top:12px"><button class="btn ghost grow" id="addP">＋ Add person</button><button class="btn grow" id="saveP">Save & find their documents</button></div>
    <div class="btns" style="margin-top:8px"><label class="btn light grow">📄 Load family setup file<input type="file" accept=".json,application/json" hidden id="ldS"></label></div>`;
   app.querySelectorAll('[data-i]').forEach((el) => (el.onchange = () => { const p = vault.people[+el.dataset.i]; p[el.dataset.k] = el.dataset.k === 'aliases' ? el.value.split(',').map((s) => s.trim()).filter(Boolean) : el.value; }));
+  app.querySelectorAll('[data-photo]').forEach((b) => (b.onclick = () => choosePhoto(vault.people[+b.dataset.photo])));
   $('#addP').onclick = () => { const n = prompt('Full name (as it appears in file names, e.g. Aslaha Shaheer)'); if (!n) return; const rel = prompt('Relation – wife, daughter, son, father, mother, brother, sister or family', 'family') || 'family'; vault.people.push({ id: uid(), name: n.trim(), relation: rel.trim().toLowerCase(), color: '#' + (0x300000 + Math.floor(Math.random() * 0x9fffff)).toString(16).padStart(6, '0'), aliases: [] }); familyEditor(); };
   $('#saveP').onclick = async () => { await save('Family saved ✔︎'); rematchPeople(); };
   $('#ldS').onchange = async (e) => { try { mergeSetup(JSON.parse(await e.target.files[0].text())); await save('Setup loaded ✔︎'); familyEditor(); rematchPeople(); } catch { toast('That is not a valid setup file'); } };
@@ -1883,6 +2016,19 @@ function emptyVault() {
       s.close(); toast('Vaulty is empty – ready for a fresh import'); location.hash = '#/import'; render();
     } catch (err) { toast('Could not empty: ' + err.message); e.target.disabled = false; e.target.textContent = '🗑 Empty Vaulty'; }
   };
+}
+
+
+/** Pick which photo is a member's picture (their photos first, then any photo). */
+function choosePhoto(p) {
+  const mine = vault.docs.filter((d) => d.personId === p.id && isImg(d.name) && ['photo', 'passport'].includes(d.type));
+  const others = vault.docs.filter((d) => d.type === 'photo' && isImg(d.name) && d.personId !== p.id);
+  const s = sheet(`<b style="font-size:19px">Picture for ${esc(p.name.split(' ')[0])}</b><p class="small muted">Tap a passport photo. No photo yet? Make one in the 📸 Photo tab and save it for ${esc(p.name.split(' ')[0])}.</p>
+    <div class="tiles">${[...mine, ...others].slice(0, 60).map((d) => `<div class="tile" data-ph="${esc(d.id)}"><div class="tile-img thumb" data-thumb="${esc(d.itemId)}" data-name="${esc(d.name)}"><span class="tile-ic">🖼️</span></div><div class="tile-s">${esc(person(d.personId)?.name.split(' ')[0] || '')} ${esc(String(d.year || ''))}</div></div>`).join('') || '<p class="muted">No photos in Vaulty yet.</p>'}</div>
+    ${p.photoDocId ? '<button class="btn light block" id="ph_none" style="margin-top:10px">Use automatic choice</button>' : ''}`);
+  lazyThumbs(s);
+  s.querySelectorAll('[data-ph]').forEach((t) => (t.onclick = async () => { p.photoDocId = t.dataset.ph; await save('Picture set ✔︎'); s.close(); render(); }));
+  const n = s.querySelector('#ph_none'); if (n) n.onclick = async () => { delete p.photoDocId; await save(); s.close(); render(); };
 }
 
 // ---------------------------------------------------------------- PIN lock

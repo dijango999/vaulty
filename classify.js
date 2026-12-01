@@ -430,7 +430,7 @@ export function smartTitle(raw, { type, vehicle, personId, year }, people = []) 
 // ---------------------------------------------------------------- clear, consistent names
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const NOISE = new Set(('passport paport pp ppc eid emirates id visa evisa e visa aadhaar aadhar adhaar adhar eaadhaar card pan pancard voter epic e epic copy scan scanned front back both new old final doc docs document documents pdf jpg jpeg png img image photo whatsapp screenshot screen shot at from the and of for my to in on with by v1 0 1 2 3 '
-  + 'digital driving licence license dl mulkiya rc book policy insurance insurence statement transactions e statement tax receipt reciept invoice bill copy soft softcopy download downloaded unknown signed unlocked orginal original hd lr sa php page policycopy emiratesticket ereceipt mobile taxes property html xhtml report asan').split(' '));
+  + 'digital driving licence license dl mulkiya rc book policy insurance insurence statement transactions e statement tax receipt reciept invoice bill copy soft softcopy download downloaded unknown signed unlocked orginal original hd lr sa php page policycopy emiratesticket ereceipt mobile taxes property html xhtml report asan downloadpolicy frontjpg backjpg registration contract rcc mhf form').split(' '));
 
 function shortLabel(type, country, path) {
   const p = path.toLowerCase();
@@ -468,7 +468,7 @@ function dateBits(stem, year) {
  * e.g. "Shaheer – Passport – 2025", "Toyota Fortuner – Insurance – 2025", "Al Shahir – Building Tax – 2025-26",
  *      "Aslaha – Work Document – Experience Certificate – 2024", "Sehrish – Emirates ID (Front) – 2019"
  */
-export function niceTitle({ path, type, country, personName, vehicle, property, year }) {
+export function niceTitle({ path, type, country, personName, vehicle, property, year, familyWords }) {
   const file = path.split('/').pop();
   const stem = file.replace(/\.[a-z0-9]+$/i, '');
   const low = normalize(stem);
@@ -481,8 +481,8 @@ export function niceTitle({ path, type, country, personName, vehicle, property, 
   const side = /(^|[^a-z])(front|back|both)([^a-z]|$)/.exec(low)?.[2];
   if (side) label += ` (${side[0].toUpperCase() + side.slice(1)})`;
   // keep meaningful leftover words from the original name (e.g. "Experience Certificate", "Claim Form")
-  const drop = new Set([...NOISE, ...normalize(subject).split(' '), ...normalize(personName || '').split(' '), ...normalize(label).replace(/[()]/g, '').split(' ')]);
-  const words = low.replace(/[^a-z ]/g, ' ').split(' ').filter((w) => w.length > 2 && !drop.has(w) && !MONTHS.includes(w.slice(0, 3)) || /^(ksa|uae|uhid|oci|ksmart)$/.test(w));
+  const drop = new Set([...NOISE, ...normalize(subject).split(' '), ...normalize(personName || '').split(' '), ...(familyWords || []), ...normalize(label).replace(/[()]/g, '').split(' ')]);
+  const words = low.replace(/(jpe?g|pdf|png)\b/g, ' ').replace(/[^a-z ]/g, ' ').split(' ').filter((w) => w.length > 2 && !drop.has(w) && !MONTHS.includes(w.slice(0, 3)) || /^(ksa|uae|uhid|oci|ksmart)$/.test(w));
   let detail = words.length && words.length <= 4 && type !== 'vehicle_photo' ? words.map((w) => w.length <= 3 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)).join(' ') : '';
   if (detail && label.toLowerCase().includes(detail.toLowerCase())) detail = '';
   const when = dateBits(stem, year);
