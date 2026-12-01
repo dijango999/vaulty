@@ -3,7 +3,7 @@
 export const CONFIG = {
   appName: 'Vaulty',
   // Paste your Microsoft "Application (client) ID" here, or enter it in the app on first launch.
-  clientId: '',
+  clientId: 'bc893f29-81bb-410b-96a0-4a58a8756f8d',
   // Personal Microsoft accounts (outlook.com / hotmail / live)
   authority: 'https://login.microsoftonline.com/consumers',
   // Owner: may READ your whole OneDrive, but may only WRITE inside OneDrive/Apps/Vaulty.
