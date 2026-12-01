@@ -286,7 +286,7 @@ h2 .pill{font-size:13px}
 
 /* ---- MacBook / desktop layout ---- */
 .hello .person .av{width:46px;height:46px;border-radius:50%;font-size:16px;margin:0}
-.brand{display:none}
+nav.tabs .brand,nav.tabs .kbd{display:none}
 @media (min-width: 900px){
   body{padding-left:240px}
   #app{max-width:1180px;padding:8px 40px 60px}
@@ -299,7 +299,7 @@ h2 .pill{font-size:13px}
   nav.tabs a:hover{background:var(--card)}
   nav.tabs a.ask,nav.tabs a.ask.on{order:-1;flex:none;width:auto;background:var(--ink);color:var(--bg);margin-bottom:10px}
   nav.tabs .brand{order:-2}
-  nav.tabs .kbd{margin-top:auto;font-size:12px;color:var(--muted);padding:0 12px;line-height:1.6}
+  nav.tabs .kbd{display:block;margin-top:auto;font-size:12px;color:var(--muted);padding:0 12px;line-height:1.6}
   .grid{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
   .tiles{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px}
   .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:10px}
