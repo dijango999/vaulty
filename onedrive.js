@@ -263,6 +263,21 @@ export async function saveVault(v, tries = 3) {
 }
 
 // ---------- Import from your existing OneDrive folder (READ ONLY) ----------
+/** List sub-folders of a folder in your own OneDrive ('' = top level). Read only. */
+export async function listMyFolders(path) {
+  const url = path ? `/me/drive/root:/${enc(path)}:/children?$top=200&$select=name,folder` : '/me/drive/root/children?$top=200&$select=name,folder';
+  const out = []; let u = url;
+  while (u) { const j = await gfetch(u); out.push(...j.value.filter((x) => x.folder).map((x) => ({ name: x.name, count: x.folder.childCount }))); u = j['@odata.nextLink']; }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+/** Find the folder even if the path has an extra leading "Documents/" (OneDrive web links include the library name). */
+export async function resolveSourcePath(path) {
+  const tries = [path, path.replace(/^Documents\//i, ''), path.replace(/^Documents\/Documents\//i, 'Documents/')];
+  for (const p of [...new Set(tries)]) {
+    try { await gfetch(`/me/drive/root:/${enc(p)}?$select=id,folder`); return p; } catch (e) { if (e.status !== 404) throw e; }
+  }
+  const e = new Error('Folder not found – tap Browse to pick it'); e.status = 404; throw e;
+}
 export async function scanSource(folderPath, onProgress) {
   const files = [];
   async function walk(url, prefix) {

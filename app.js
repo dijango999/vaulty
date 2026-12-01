@@ -999,13 +999,16 @@ route('import', async () => {
   app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">Import documents</h1></div>
    <div class="note teal">Vaulty <b>copies</b> your files into <b>OneDrive › Apps › Vaulty</b>, sorted by person and category. Your existing folder is only read – nothing in it is moved, renamed or changed.</div>
    ${mode() === 'member' ? '<div class="note">Import is done by the vault owner. You are using a shared vault.</div>' : `
-   <div class="field"><label>Folder in your OneDrive to copy from</label><input id="srcF" value="${esc(src)}"></div>
+   <div class="field"><label>Folder in your OneDrive to copy from</label><div class="row"><input id="srcF" class="grow" value="${esc(src)}" style="border:1px solid var(--line);background:var(--card);border-radius:12px;padding:11px 12px;font-size:16px;min-width:0"><button class="btn ghost" id="pickF">📁 Browse</button></div></div>
    <button class="btn block" id="scan">🔍 Scan folder</button><div id="imp" style="margin-top:14px"></div>`}`;
   const b = $('#scan'); if (!b) return;
+  $('#pickF').onclick = () => pickFolder($('#srcF').value.trim(), (p) => { $('#srcF').value = p; LS.set('sourceFolder', p); });
   b.onclick = async () => {
-    const path = $('#srcF').value.trim().replace(/^\/+|\/+$/g, ''); LS.set('sourceFolder', path);
     const box = $('#imp'); b.disabled = true;
+    let path = $('#srcF').value.trim().replace(/^\/+|\/+$/g, '');
     try {
+      box.innerHTML = '<span class="spin"></span> Finding folder…';
+      path = await OD.resolveSourcePath(path); $('#srcF').value = path; LS.set('sourceFolder', path);
       const files = await OD.scanSource(path, (n) => (box.innerHTML = `<span class="spin"></span> Found ${n} files…`));
       const dups = findDuplicates(files);
       const already = new Set(vault.docs.map((d) => d.source?.id).filter(Boolean));
@@ -1033,6 +1036,28 @@ route('import', async () => {
     b.disabled = false;
   };
 });
+
+
+/** Tap-through folder picker for your existing OneDrive (read only). */
+function pickFolder(start, onPick) {
+  let cur = '';
+  const s = sheet(`<b style="font-size:19px">Choose a folder</b><div class="crumbs" id="pf_c"></div><div class="list" id="pf_l"></div><div style="height:12px"></div><button class="btn block" id="pf_ok">Use this folder</button>`);
+  const show = async (path) => {
+    cur = path;
+    const parts = path ? path.split('/') : [];
+    s.querySelector('#pf_c').innerHTML = `<a data-p="">OneDrive</a>${parts.map((p, i) => ` › <a data-p="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`).join('')}`;
+    s.querySelectorAll('[data-p]').forEach((x) => (x.onclick = () => show(x.dataset.p)));
+    const l = s.querySelector('#pf_l'); l.innerHTML = '<div class="empty"><span class="spin"></span></div>';
+    try {
+      const fs = await OD.listMyFolders(path);
+      l.innerHTML = fs.map((f) => `<button class="folder" data-f="${esc(f.name)}"><span style="font-size:22px">📁</span><div class="grow"><b>${esc(f.name)}</b><div class="small muted">${f.count} items</div></div>›</button>`).join('') || '<p class="small muted">No sub-folders here.</p>';
+      l.querySelectorAll('[data-f]').forEach((x) => (x.onclick = () => show((path ? path + '/' : '') + x.dataset.f)));
+    } catch (e) { l.innerHTML = `<div class="note">${esc(e.message)}</div>`; }
+    s.querySelector('#pf_ok').textContent = path ? `Use “${parts[parts.length - 1]}”` : 'Use whole OneDrive';
+  };
+  s.querySelector('#pf_ok').onclick = () => { onPick(cur); s.close(); };
+  OD.resolveSourcePath(start).then(show, () => show(''));
+}
 
 async function runImport(list, box) {
   let done = 0, failed = 0; const t0 = Date.now();

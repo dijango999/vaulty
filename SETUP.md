@@ -25,7 +25,7 @@ The app is just these static files. Easiest: **GitHub Pages**.
 1. Open the app address in Safari (iPhone) or Chrome (Android) → **Share → Add to Home Screen**.
 2. Tap **Sign in with Microsoft – my vault**, approve.
 3. Load `family.setup.json` when asked (sets up your family members and your folder rules).
-4. **Import**: the source folder is pre-filled (`Documents/Documents/01 PERSONAL DOCUMENTS`).
+4. **Import**: the source folder is pre-filled (`Documents/01 PERSONAL DOCUMENTS`).
    Tap *Scan* → review → *Copy*. ~1,000 documents take roughly 15–30 minutes; you can pause and continue.
    Videos/audio/Photoshop files and exact duplicates are skipped by default (tick the boxes to include them).
 

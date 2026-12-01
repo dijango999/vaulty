@@ -10,6 +10,6 @@ export const CONFIG = {
   ownerScopes: 'openid profile offline_access User.Read Files.Read Files.ReadWrite.AppFolder',
   // Family member using a shared vault (e.g. wife on her own Microsoft account)
   memberScopes: 'openid profile offline_access User.Read Files.ReadWrite.All',
-  defaultSourceFolder: 'Documents/Documents/01 PERSONAL DOCUMENTS',
+  defaultSourceFolder: 'Documents/01 PERSONAL DOCUMENTS',
   geminiModel: 'gemini-flash-latest',
 };
