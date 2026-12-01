@@ -1816,6 +1816,7 @@ route('more', async (sub) => {
      <button class="folder" id="pinB"><span style="font-size:24px">🔐</span><div class="grow"><b>${LS.get('pin') ? 'Change / remove PIN' : 'Set an app PIN'}</b><div class="small muted">Lock Vaulty when you leave it</div></div>›</button>
      <button class="folder" id="upd"><span style="font-size:24px">⬆️</span><div class="grow"><b>Update the app</b><div class="small muted">Load the newest version of Vaulty</div></div>›</button>
      <button class="folder" id="out"><span style="font-size:24px">🚪</span><div class="grow"><b>Sign out</b></div>›</button>
+     <button class="folder" id="empty"><span style="font-size:24px">🧹</span><div class="grow"><b style="color:var(--red)">Empty Vaulty (start over)</b><div class="small muted">Delete everything in Apps › Vaulty – originals stay safe</div></div>›</button>
    </div>
    <p class="tiny muted" style="text-align:center;margin-top:24px">Vaulty · your files stay in your own OneDrive</p>`;
   $('#gs').onclick = () => { LS.set('geminiKey', $('#gk').value.trim()); LS.set('geminiModel', $('#gm').value.trim() || CONFIG.geminiModel); LS.set('aiRead', $('#ar').checked); LS.set('voiceLang', $('#vl').value); toast('Saved ✔︎'); };
@@ -1826,6 +1827,7 @@ route('more', async (sub) => {
     downloadFile(new File(['﻿' + rows.map((r) => r.map((x) => `"${String(x ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')], 'Vaulty documents.csv', { type: 'text/csv' }));
   };
   $('#pinB').onclick = setPin;
+  $('#empty').onclick = emptyVault;
   $('#upd').onclick = async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.update(); for (const k of await caches.keys()) if (k.startsWith('vaulty-v')) await caches.delete(k); } catch {} location.reload(); };
   $('#tidy').onclick = tidyNames;
   $('#rematch').onclick = rematchPeople;
@@ -1854,6 +1856,33 @@ function familyEditor() {
   $('#addP').onclick = () => { const n = prompt('Full name (as it appears in file names, e.g. Aslaha Shaheer)'); if (!n) return; const rel = prompt('Relation – wife, daughter, son, father, mother, brother, sister or family', 'family') || 'family'; vault.people.push({ id: uid(), name: n.trim(), relation: rel.trim().toLowerCase(), color: '#' + (0x300000 + Math.floor(Math.random() * 0x9fffff)).toString(16).padStart(6, '0'), aliases: [] }); familyEditor(); };
   $('#saveP').onclick = async () => { await save('Family saved ✔︎'); rematchPeople(); };
   $('#ldS').onchange = async (e) => { try { mergeSetup(JSON.parse(await e.target.files[0].text())); await save('Setup loaded ✔︎'); familyEditor(); rematchPeople(); } catch { toast('That is not a valid setup file'); } };
+}
+
+
+/** Remove everything Vaulty saved (Apps › Vaulty) – originals are never touched. Goes to the OneDrive recycle bin. */
+function emptyVault() {
+  if (mode() === 'member') return toast('Only the vault owner can empty Vaulty');
+  const s = sheet(`<b style="font-size:19px;color:var(--red)">Empty Vaulty</b>
+    <p class="small">This deletes <b>all ${vault.docs.length} documents Vaulty copied</b> into OneDrive › Apps › Vaulty, plus its list. They go to your <b>OneDrive recycle bin</b> (restorable there for a while).</p>
+    <div class="note teal small">Your original folder (e.g. “01 PERSONAL DOCUMENTS”) is <b>not touched</b>. You can import again afterwards.</div>
+    <label class="row small" style="margin:10px 0"><input type="checkbox" id="ev_keep" checked> Keep family members, reminders, saved passwords and settings</label>
+    <div class="field"><label>Type DELETE to confirm</label><input id="ev_t" autocomplete="off" autocapitalize="characters"></div>
+    <button class="btn danger block" id="ev_go">🗑 Empty Vaulty</button>`);
+  s.querySelector('#ev_go').onclick = async (e) => {
+    if (s.querySelector('#ev_t').value.trim().toUpperCase() !== 'DELETE') return toast('Type DELETE to confirm');
+    e.target.disabled = true; e.target.innerHTML = '<span class="spin"></span> Emptying…';
+    try {
+      try { const f = await OD.itemByPath('files'); await OD.deleteItem(f.id); } catch (err) { if (err.status !== 404) throw err; }
+      const keep = s.querySelector('#ev_keep').checked;
+      const fresh = { version: 1, created: new Date().toISOString(), docs: [], deleted: [], pending: [],
+        people: keep ? vault.people : [vault.people.find((p) => p.relation === 'self') || { id: 'me', name: 'Me', relation: 'self', color: '#0f766e', aliases: [] }],
+        reminders: keep ? vault.reminders : [], passwords: keep ? vault.passwords : [], settings: keep ? { ...vault.settings, importedAt: null } : { sourceFolder: vault.settings?.sourceFolder } };
+      fresh._etag = vault._etag;
+      vault = fresh; bag.clear(); LS.set('bag', []); thumbCache.clear();
+      await OD.saveVault(vault);
+      s.close(); toast('Vaulty is empty – ready for a fresh import'); location.hash = '#/import'; render();
+    } catch (err) { toast('Could not empty: ' + err.message); e.target.disabled = false; e.target.textContent = '🗑 Empty Vaulty'; }
+  };
 }
 
 // ---------------------------------------------------------------- PIN lock
