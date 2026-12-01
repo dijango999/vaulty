@@ -650,7 +650,7 @@ function localSearch(q, { includeOld = false } = {}) {
       const ps = vault.people.filter((p) => p.relation === rel);
       if (ps.length) ps.forEach((p) => personIds.add(p.id)); else out.askRelation = rel;
     }
-    if (/^(kids?|children|child|makkal|മക്കൾ|pillers?|kuttikal|കുട്ടികൾ)$/.test(w)) { const ks = vault.people.filter((p) => ['daughter', 'son'].includes(p.relation)); if (ks.length) ks.forEach((p) => personIds.add(p.id)); else out.askRelation = 'daughter'; }
+    if (/^(kids?|children|child|makkal|മക്കൾ|pillers?|kuttikal|കുട്ടികൾ)$/.test(w)) { const ks = vault.people.filter((p) => ['daughter', 'son'].includes(p.relation)); if (ks.length) ks.forEach((p) => personIds.add(p.id)); else out.askRelation = 'kids'; }
     for (const p of vault.people) if ([p.name, ...(p.aliases || [])].some((a) => normalize(a).split(' ').some((x) => x.length > 2 && near(w, x)))) personIds.add(p.id);
     for (const [t, ws] of synWords) if (ws.some((x) => near(w, x))) { if (TYPES[t]) types.add(t); else cats.add(t); }
   }
@@ -677,6 +677,14 @@ function localSearch(q, { includeOld = false } = {}) {
 
 /** Ask once who "wife"/"daughter"/… is, and remember it. */
 function askWho(rel) {
+  if (rel === 'kids') return new Promise((resolve) => {
+    const s = sheet(`<b style="font-size:19px">Who are your children?</b><p class="small muted">Tap Daughter or Son for each – Vaulty remembers it.</p>
+      <div class="list">${vault.people.filter((p) => p.relation !== 'self').map((p) => `<div class="folder">${avatar(p)}<div class="grow"><b>${esc(p.name)}</b></div><button class="chip" data-kid="${esc(p.id)}" data-r="daughter">Daughter</button><button class="chip" data-kid="${esc(p.id)}" data-r="son">Son</button></div>`).join('')}</div>
+      <button class="btn block" id="kid_ok" style="margin-top:10px">Done</button>`);
+    const pick = {};
+    s.querySelectorAll('[data-kid]').forEach((b) => (b.onclick = () => { pick[b.dataset.kid] = pick[b.dataset.kid] === b.dataset.r ? null : b.dataset.r; s.querySelectorAll(`[data-kid="${CSS.escape(b.dataset.kid)}"]`).forEach((x) => x.classList.toggle('on', pick[b.dataset.kid] === x.dataset.r)); }));
+    s.querySelector('#kid_ok').onclick = async () => { let n = 0; for (const [id, r] of Object.entries(pick)) if (r) { person(id).relation = r; n++; } await save('Remembered ✔︎'); s.close(); resolve(n > 0); };
+  });
   return new Promise((resolve) => {
     const label = { self: 'you', wife: 'your wife', husband: 'your husband', daughter: 'your daughter', son: 'your son', father: 'your father (Uppa)', mother: 'your mother (Umma)' }[rel] || rel;
     const multi = ['daughter', 'son'].includes(rel);
