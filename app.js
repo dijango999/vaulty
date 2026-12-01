@@ -6,6 +6,7 @@ import * as PH from './photo.js';
 import { openScanner } from './scanner.js';
 import { FORMATS, convertForShare, canConvert, toPages, isEncryptedPdf, tryPdfPassword, pdfCanvases } from './convert.js';
 import { pagesToPdf } from './scanner.js';
+import { readText, understand, stopReader } from './reader.js';
 import { CATEGORIES, CAT, TYPES, classify, findDuplicates, markLatest, statusOf, daysLeft, SYNONYMS, RELATION_WORDS, normalize, niceTitle, numberSeries, propertyOf, duplicateGroups, detectPerson, detectCountry, COUNTRIES, COUNTRY_SEARCH } from './classify.js';
 
 // ---------------------------------------------------------------- helpers
@@ -473,6 +474,67 @@ async function deleteDocs(docs) {
 
 
 
+
+// ---------------------------------------------------------------- READ DOCUMENT CONTENTS (on the phone)
+/** Read one document's contents and update what Vaulty knows about it. Returns true if something changed. */
+async function readContent(d, onStatus) {
+  if (!d.itemId || !(isImg(d.name) || isPdf(d.name)) || (d.size || 0) > 30 * 1048576) return false;
+  if (d.locked && !d.pdfPassword) return false;
+  const blob = await OD.getBlob(d.itemId);
+  const { text, method } = await readText(blob, d.name, { password: d.pdfPassword, onStatus });
+  const u = understand(text, vault.people);
+  const before = JSON.stringify([d.type, d.category, d.personId, d.country, d.title, d.expiryDate]);
+  if (u.type && !d.typeLocked) { d.type = u.type; d.category = TYPES[u.type]?.cat || d.category; }
+  if (u.country && !d.countryLocked) d.country = u.country;
+  if (u.personId && !d.personLocked && !['vehicle', 'property'].includes(d.category)) d.personId = u.personId;
+  if (u.number && !d.number) d.number = u.number;
+  if (u.expiryDate && !d.expiryLocked) d.expiryDate = u.expiryDate;
+  if (u.issueDate && !d.issueDate) { d.issueDate = u.issueDate; d.year = +u.issueDate.slice(0, 4); }
+  d.text = text.replace(/\s+/g, ' ').slice(0, 1500); // kept in your vault so search can find words inside documents
+  d.content = { method, at: new Date().toISOString(), found: !!u.type, conf: u.confidence };
+  if (u.type || u.personId) d.unsure = false;
+  if (!d.titleLocked && (u.type || u.personId)) d.title = titleFor(d.source?.path || d.name, { ...d, vehicle: d.vehicle }, d.personId);
+  d.updated = new Date().toISOString();
+  return before !== JSON.stringify([d.type, d.category, d.personId, d.country, d.title, d.expiryDate]);
+}
+
+/** Read every document's contents (resumable). Renames/moves files whose owner or type changed. */
+async function readAllContents(onlyUnclear) {
+  const todo = vault.docs.filter((d) => !d.content && d.itemId && (isImg(d.name) || isPdf(d.name)) && (!onlyUnclear || d.unsure || GENERIC_TITLE.test(d.title)) && d.type !== 'vehicle_photo' && d.type !== 'photo');
+  if (!todo.length) return toast('All documents have been read ✔︎');
+  // easy first: PDFs with text, then scans
+  todo.sort((a, b) => (isPdf(b.name) - isPdf(a.name)) || (a.size || 0) - (b.size || 0));
+  let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  const s = sheet(`<b style="font-size:19px">📖 Reading your documents</b>
+    <p class="small muted">Vaulty is looking inside ${todo.length} documents on this device – nothing is uploaded. Keep the app open; you can pause and continue later. (Tip: it's faster on a computer – open Vaulty in a browser there.)</p>
+    <div class="progress" style="margin:12px 0"><i id="rd_b" style="width:0"></i></div><p class="small" id="rd_t"></p><p class="tiny muted" id="rd_s"></p>
+    <button class="btn light block" id="rd_stop">Pause</button>`);
+  let stop = false, n = 0, changed = 0; const t0 = Date.now();
+  s.querySelector('#rd_stop').onclick = () => { stop = true; s.querySelector('#rd_stop').textContent = 'Pausing…'; };
+  for (const d of todo) {
+    if (stop || !document.body.contains(s)) break;
+    const beforeFolder = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' }, d.personId), beforeName = d.name;
+    s.querySelector('#rd_t').textContent = `${n + 1} / ${todo.length}: ${d.title}`;
+    try {
+      if (await readContent(d, (m) => (s.querySelector('#rd_s').textContent = m))) {
+        changed++;
+        const folder = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' }, d.personId);
+        const want = d.titleLocked ? undefined : safeName(d.title) + extOf(d.name);
+        if (folder !== beforeFolder || (want && want !== beforeName)) { const it = await OD.relocate(d.itemId, folder, want).catch(() => null); if (it) { d.name = it.name || d.name; d.path = `${folder}/${d.name}`; } }
+      }
+    } catch (e) { d.content = { method: 'error', at: new Date().toISOString(), error: e.message }; }
+    n++;
+    s.querySelector('#rd_b').style.width = Math.round(n / todo.length * 100) + '%';
+    const eta = Math.round(((Date.now() - t0) / n) * (todo.length - n) / 60000);
+    s.querySelector('#rd_s').textContent = `${changed} improved so far${eta > 0 ? ' · about ' + eta + ' min left' : ''}`;
+    if (n % 10 === 0) await save();
+  }
+  await save(`📖 Read ${n} documents – ${changed} improved`);
+  try { await lock?.release(); } catch {}
+  stopReader();
+  s.close(); render();
+}
+
 // ---------------------------------------------------------------- RE-SCAN EVERYTHING
 const GENERIC_TITLE = /(^|– )(Document|Note|Receipt \/ Invoice|Application \/ Form)( – \d{4}.*)?$|^Family – /;
 /** Re-read every document's original file/folder name with today's family, rules and names; fix owner, type, country, name and folder. */
@@ -484,9 +546,10 @@ async function rescanAll() {
     const c = classify({ path, size: d.size, modified: d.modified }, vault.people, rules);
     if (c.skip) continue;
     const n = { ...d };
-    if (!d.typeLocked && !d.ai?.at) { n.type = c.type; n.category = c.category; }
-    if (!d.personLocked) n.personId = c.personId || null;
-    if (!d.countryLocked && !d.ai?.at) n.country = c.country || d.country || '';
+    const fromContent = d.content?.found || d.ai?.at;
+    if (!d.typeLocked && !fromContent) { n.type = c.type; n.category = c.category; }
+    if (!d.personLocked && !(fromContent && d.personId)) n.personId = c.personId || d.personId || null;
+    if (!d.countryLocked && !fromContent) n.country = c.country || d.country || '';
     n.vehicle = c.vehicle?.name || d.vehicle || null;
     n.property = n.category === 'property' ? propName(path) || d.property : d.property;
     n.year = d.issueDate ? +d.issueDate.slice(0, 4) : c.year || d.year;
@@ -503,8 +566,12 @@ async function rescanAll() {
     ${changes.length ? `<details class="card" style="margin-top:10px"><summary>Preview changes</summary><div class="list" style="margin-top:8px">${changes.slice(0, 40).map((p) => `<div class="small"><span class="muted">${esc(p.d.title)}</span><br>→ <b>${esc(p.title)}</b>${p.n.personId !== p.d.personId ? ` <span class="badge b-ok">${esc(person(p.n.personId)?.name.split(' ')[0] || 'Household')}</span>` : ''}</div>`).join('')}${changes.length > 40 ? `<p class="small muted">…and ${changes.length - 40} more</p>` : ''}</div></details>` : ''}
     <div class="progress" style="margin:12px 0;display:none" id="rs_p"><i style="width:0"></i></div>
     ${changes.length ? `<button class="btn block" id="rs_go">Apply ${changes.length} changes</button>` : '<p class="small">✔︎ Names and folders already match.</p>'}
-    ${unclear.length ? `<div class="note" style="margin-top:10px">🤔 <b>${unclear.length} documents</b> have names like “20251113065506.pdf” – the file name says nothing. ${AI.aiEnabled() ? 'AI can read them (Malayalam too) and name them.' : 'Turn on the free AI in <b>More → Free AI</b> and Vaulty can read them and name them.'}</div>
-      ${AI.aiEnabled() ? `<button class="btn ghost block" id="rs_ai">✨ Read ${unclear.length} unclear documents with AI</button>` : `<button class="btn ghost block" onclick="location.hash='#/review'">Sort them myself</button>`}` : ''}`);
+    ${unclear.length ? `<div class="note" style="margin-top:10px">🤔 <b>${unclear.length} documents</b> have names like “20251113065506.pdf” – the file name says nothing. Vaulty can look <b>inside</b> them to see what they are.</div>
+      <button class="btn block" id="rs_read" style="margin-top:6px">📖 Read them on this device (private)</button>
+      ${AI.aiEnabled() ? `<button class="btn ghost block" id="rs_ai" style="margin-top:6px">✨ Or read with AI</button>` : ''}` : ''}
+    <button class="btn ghost block" id="rs_all" style="margin-top:10px">📖 Read ALL documents' contents</button>`);
+  const rr = s.querySelector('#rs_read'); if (rr) rr.onclick = () => { s.close(); readAllContents(true); };
+  s.querySelector('#rs_all').onclick = () => { s.close(); readAllContents(false); };
   const go = s.querySelector('#rs_go');
   if (go) go.onclick = async () => {
     go.disabled = true; s.querySelector('#rs_p').style.display = 'block';
@@ -690,6 +757,7 @@ route('home', async () => {
     <button class="iconbtn" id="addBtn" title="Add document">＋</button></div>
   <div class="search"><span>🔎</span><input id="q" placeholder="Search… passport, ആധാർ, car insurance" enterkeyhint="search"></div>
   <div id="sres"></div>
+  ${(() => { const total = vault.docs.filter((d) => (isImg(d.name) || isPdf(d.name)) && !['photo', 'vehicle_photo'].includes(d.type)).length, read = vault.docs.filter((d) => d.content).length; return total > 10 && read < total * 0.5 ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" id="homeRead"><b>📖 Let Vaulty read inside your documents</b><span class="small">${total - read} not read yet – it recognises type, owner and expiry from the content, privately on this device</span></button>` : ''; })()}
   ${(() => { const g = vault.docs.filter((d) => GENERIC_TITLE.test(d.title) || /^[A-Z0-9 _-]{10,}$/.test(d.title)).length; return g > 5 ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" id="homeRescan"><b>🔍 ${g} documents have unclear names</b><span class="small">Tap to re-scan and fix names & folders</span></button>` : ''; })()}
   ${(() => { const hh = vault.docs.filter((d) => !d.personId).length; return vault.docs.length > 20 && hh / vault.docs.length > 0.6 ? `<button class="alert amber" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/more/family'"><b>👨‍👩‍👧‍👦 ${hh} documents aren't linked to a person yet</b><span class="small">Add your family (or load the setup file), then Vaulty sorts them</span></button>` : ''; })()}
   ${(() => { const n = dupGroups().length; return n ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/dupes'"><b>📑 ${n} possible duplicate${n > 1 ? 's' : ''}</b><span class="small">Same document saved more than once – check & tidy</span></button>` : ''; })()}
@@ -710,6 +778,7 @@ route('home', async () => {
   quick.slice(0, 3).forEach(prefetch);
   $('#addBtn').onclick = () => addDocument();
   const hrs = $('#homeRescan'); if (hrs) hrs.onclick = rescanAll;
+  const hrd = $('#homeRead'); if (hrd) hrd.onclick = () => readAllContents(false);
   $('#refBtn').onclick = (e) => refreshVault(e.currentTarget);
   app.querySelectorAll('[data-quick]').forEach((b) => (b.onclick = async () => {
     if (b.dataset.quick === 'scan') { const f = await openScanner(); if (f) addDocument([f]); }
@@ -762,7 +831,7 @@ function localSearch(q, { includeOld = false } = {}) {
   if (types.has('emirates_id') && types.has('visa') && !words.some((w) => near(w, 'visa'))) types.delete('visa');
   const scored = vault.docs.map((d) => {
     const p = person(d.personId);
-    const hay = normalize([d.title, d.name, TYPES[d.type]?.label, catLabel(d.category), d.vehicle, d.property, d.number, p?.name, d.year, d.ai?.summary_en, d.ai?.summary_ml, d.notes].join(' '));
+    const hay = normalize([d.title, d.name, TYPES[d.type]?.label, catLabel(d.category), d.vehicle, d.property, d.number, p?.name, d.year, d.ai?.summary_en, d.ai?.summary_ml, d.notes, d.text].join(' '));
     let s = 0;
     for (const w of words) if (hay.includes(w)) s += 2;
     if (personIds.size) s += personIds.has(d.personId) ? 4 : -3;
@@ -1040,6 +1109,7 @@ function openDoc(id) {
       ${d.source?.path ? `<dt>Copied from</dt><dd class="small muted" style="font-weight:500;word-break:break-all">${esc(d.source.path)}</dd>` : ''}
     </dl>
     <div class="btns">
+      ${isImg(d.name) || isPdf(d.name) ? `<button class="btn light" id="rdB">📖 ${d.content ? 'Read again' : 'Read contents'}</button>` : ''}
       ${AI.aiReadEnabled() && (isImg(d.name) || isPdf(d.name)) ? `<button class="btn light" id="aiB">✨ Read with AI</button>` : ''}
       ${d.expiryDate ? `<button class="btn light" id="calB">📅 Reminder</button>` : ''}
       <button class="btn light" id="oldB">${stat(d) === 'old' ? '↺ Restore (make current)' : '🗄️ Archive'}</button>
@@ -1093,6 +1163,17 @@ function openDoc(id) {
   };
   const ai = s.querySelector('#aiB');
   if (ai) ai.onclick = async () => { ai.innerHTML = '<span class="spin"></span> Reading…'; try { await aiReadDoc(d); await save('Details filled by AI ✨'); s.close(); openDoc(d.id); } catch (e) { toast(e.message); ai.textContent = '✨ Read with AI'; } };
+  const rdb = s.querySelector('#rdB');
+  if (rdb) rdb.onclick = async () => {
+    rdb.innerHTML = '<span class="spin"></span> Reading…'; rdb.disabled = true;
+    try {
+      const bf = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null }, d.personId), bn = d.name;
+      const ch = await readContent(d, (m) => (rdb.innerHTML = `<span class="spin"></span> ${esc(m)}`));
+      if (ch) { const f = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null, old: stat(d) === 'old' }, d.personId); const w = d.titleLocked ? undefined : safeName(d.title) + extOf(d.name); if (f !== bf || (w && w !== bn)) { const it = await OD.relocate(d.itemId, f, w).catch(() => null); if (it) { d.name = it.name || d.name; d.path = `${f}/${d.name}`; } } }
+      await save(ch ? '📖 Updated from the document' : d.content?.found ? 'Read – nothing new' : 'Could not recognise this one – try ✨ AI or Edit');
+      s.close(); openDoc(d.id);
+    } catch (e) { toast(e.message); rdb.disabled = false; rdb.textContent = '📖 Read contents'; }
+  };
   const cal = s.querySelector('#calB');
   if (cal) cal.onclick = () => reminderIcs(d);
 }
@@ -1251,6 +1332,7 @@ function editDoc(d) {
     if (newTitle !== d.title) { d.titleLocked = true; renameFile(d, newTitle).catch(() => {}); }
     if (v('e_cty') !== (d.country || '')) d.countryLocked = true;
     if (v('e_type') !== d.type || v('e_cat') !== d.category) d.typeLocked = true;
+    if (v('e_exp') !== (d.expiryDate || '')) d.expiryLocked = true;
     Object.assign(d, { title: newTitle, personId: v('e_person') || null, type: v('e_type'), category: v('e_cat'), issueDate: v('e_issue'), expiryDate: v('e_exp'), number: v('e_num').trim(), country: v('e_cty'), status: v('e_status'), notes: v('e_notes').trim(), private: s.querySelector('#e_priv').checked, updated: new Date().toISOString() });
     if (s.querySelector('#e_veh')) d.vehicle = v('e_veh').trim();
     d.unsure = false;
@@ -1356,6 +1438,7 @@ function addDocument(initial) {
           if (twin) toast(`📑 This is the same file as “${twin.title}” – see Duplicates`, 5000);
           vault.docs.push(d); last = d;
           if (isPdf(d.name) && await isEncryptedPdf(f).catch(() => false)) { d.locked = true; await autoUnlock(d).catch(() => {}); }
+          if (!typedTitle && !s.querySelector('#a_ai')?.checked) { try { if (await readContent(d)) { const f = folderFor({ ...d, vehicle: d.vehicle ? { name: d.vehicle } : null }, d.personId); const it = await OD.relocate(d.itemId, f, safeName(d.title) + extOf(d.name)).catch(() => null); if (it) { d.name = it.name; d.path = `${f}/${d.name}`; } } } catch {} }
           if (s.querySelector('#a_ai')?.checked && !d.private) { try { await aiReadDoc(d, true); if (typedTitle) d.title = typedTitle; } catch (err) { toast(err.message); } }
         }
         await save('Saved to Vaulty ✔︎'); s.close(); render();
@@ -1919,7 +2002,8 @@ route('more', async (sub) => {
   app.innerHTML = `<div class="top"><h1 class="grow">More</h1></div>
    <div class="card row">${avatar({ name: meInfo.displayName, color: '#0f766e' })}<div class="grow"><b>${esc(meInfo.displayName || '')}</b><div class="small muted">${esc(meInfo.mail || meInfo.userPrincipalName || '')} · ${mode() === 'member' ? 'Family member' : 'Vault owner'}</div></div></div>
    <h2>Vault</h2><div class="list">
-     <button class="folder" id="rescan" style="box-shadow:0 0 0 2px var(--pri)"><span style="font-size:24px">🔍</span><div class="grow"><b>Re-scan all documents</b><div class="small muted">Fix names, owners, countries and folders in one go</div></div>›</button>
+     <button class="folder" id="readall" style="box-shadow:0 0 0 2px var(--pri)"><span style="font-size:24px">📖</span><div class="grow"><b>Read documents' contents</b><div class="small muted">${vault.docs.filter((d) => d.content).length} of ${vault.docs.filter((d) => isImg(d.name) || isPdf(d.name)).length} read · recognises type, owner, number & expiry from inside</div></div>›</button>
+     <button class="folder" id="rescan"><span style="font-size:24px">🔍</span><div class="grow"><b>Re-scan all documents</b><div class="small muted">Fix names, owners, countries and folders in one go</div></div>›</button>
      <button class="folder" onclick="location.hash='#/import'"><span style="font-size:24px">📥</span><div class="grow"><b>${vault.settings?.importedAt ? 'Import done ✓' : 'Import from OneDrive'}</b><div class="small muted">${vault.settings?.importedAt ? 'Done ' + fmtDate(vault.settings.importedAt.slice(0, 10)) + ' · run again only to pick up new files from the old folder' : 'One-time copy of your existing documents (originals untouched)'}</div></div>›</button>
      <button class="folder" onclick="location.hash='#/reminders'"><span style="font-size:24px">🔔</span><div class="grow"><b>Reminders</b><div class="small muted">Expiries, taxes, bills – add to calendar</div></div>›</button>
      <button class="folder" onclick="location.hash='#/more/family'"><span style="font-size:24px">👨‍👩‍👧‍👦</span><div class="grow"><b>Family members</b><div class="small muted">${vault.people.length} people · names, relations, nicknames</div></div>›</button>
@@ -1961,6 +2045,7 @@ route('more', async (sub) => {
   $('#upd').onclick = async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.update(); for (const k of await caches.keys()) if (k.startsWith('vaulty-v')) await caches.delete(k); } catch {} location.reload(); };
   $('#tidy').onclick = tidyNames;
   $('#rescan').onclick = rescanAll;
+  $('#readall').onclick = () => readAllContents(false);
   $('#rematch').onclick = rematchPeople;
   $('#locks').onclick = () => (vault.docs.some((d) => isPdf(d.name) && d.locked === undefined) ? findLockedPdfs() : unlockSheet(vault.docs.filter((d) => d.locked)));
   $('#shareV').onclick = () => {
