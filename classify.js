@@ -136,6 +136,35 @@ const FOLDER_HINTS = [
 
 const OLD_RE = /(^|\/)(old|old documents|old files|presale documents)(\/|$)/i;
 
+export const COUNTRIES = {
+  IN: { flag: '🇮🇳', name: 'India' }, AE: { flag: '🇦🇪', name: 'UAE' }, SA: { flag: '🇸🇦', name: 'Saudi Arabia' }, AZ: { flag: '🇦🇿', name: 'Azerbaijan' },
+  GE: { flag: '🇬🇪', name: 'Georgia' }, OM: { flag: '🇴🇲', name: 'Oman' }, QA: { flag: '🇶🇦', name: 'Qatar' }, US: { flag: '🇺🇸', name: 'USA' }, GB: { flag: '🇬🇧', name: 'UK' },
+};
+const COUNTRY_WORDS = [
+  ['IN', /(^|[^a-z])(india|indian|kerala|kozhikode|calicut|koyilandy|nadapuram|thazhangadi|kifbi|ksmart|sanchaya|relis|vahan|parivahan|panchayat|aadh?aa?ram|thandaper|encumbrance|sslc|cbse|psc|norka|pravasi|ration|rcms|e-?epic|voter|aadhaa?r|adhaar|pan ?card|uidai|lic|federal bank|star health|senior citizen|80 d|hasistd|new india|kl ?\d{2}|kl\d)([^a-z]|$)/],
+  ['AE', /(^|[^a-z])(uae|dubai|abu dhabi|sharjah|ajman|ras al khaimah|rak|emirates id|eid|icp|gdrfa|mohre|tasheel|tawjeeh|tazeez|ejari|ejaari|dewa|salik|rta|mulkiya|makani|du|etisalat|elife|daman|enbd|adcb|dib|mashreq|al noor|alhosn|nims|primus|eresidence|labour|dxb|dxbne|e care|ecare|nlgi|policyecard)([^a-z]|$)/],
+  ['SA', /(^|[^a-z])(saudi|ksa|hajj|haj|umrah|nusuk|makkah|madinah|ministry of hajj)([^a-z]|$)/],
+  ['AZ', /(^|[^a-z])(azerbaijan|baku|asan ?vi[sz]a|shahdag|nizami)([^a-z]|$)/],
+  ['GE', /(^|[^a-z])(georgia|tbilisi|batumi)([^a-z]|$)/],
+  ['OM', /(^|[^a-z])(oman)([^a-z]|$)/],
+];
+/** Country of a document from its type, its name and the folders it sits in. */
+export function detectCountry(path, type, current) {
+  const low = normalize(path);
+  const fixed = { aadhaar: 'IN', pan: 'IN', voter_id: 'IN', ration_card: 'IN', pravasi_id: 'IN', emirates_id: 'AE', tenancy: 'AE', utility: 'AE', hajj: 'SA' }[type];
+  if (fixed) return fixed;
+  const file = normalize(path.split('/').pop());
+  for (const [c, re] of COUNTRY_WORDS) if (re.test(file)) return c;            // the file name itself
+  if (type === 'passport') return /uae passport|emirati/.test(file) ? 'AE' : 'IN'; // family passports are Indian, wherever they're kept
+  const folders = path.split('/').slice(0, -1).map(normalize).reverse();
+  for (const f of folders) for (const [c, re] of COUNTRY_WORDS) if (re.test(f)) return c; // nearest folder wins
+  if (current) return current;
+  if (type === 'ticket' || type === 'travel') return '';
+  if (type === 'passport') return 'IN';          // family passports are Indian
+  if (['visa', 'salary_certificate', 'work', 'school'].includes(type)) return 'AE';
+  void low; return '';
+}
+
 export function normalize(s) {
   return (s || '').toLowerCase().replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ');
 }
@@ -259,6 +288,8 @@ export function classify(f, people = [], extra = {}) {
   // Household-level documents with no name default to the vault owner
   const owner = (people || []).find(p => p.relation === 'self');
   if (!personId && owner && (type === 'marriage_certificate' || (vehicle && ['emirates_id', 'passport', 'driving_license', 'salary_certificate', 'bank_statement', 'aadhaar', 'pan'].includes(type)))) personId = owner.id;
+  for (const [p, cc] of extra.countryHints || []) if (new RegExp(p, 'i').test(low)) country = cc;
+  if (!(extra.countryHints || []).some(([p]) => new RegExp(p, 'i').test(low))) country = detectCountry(path, type, country);
   r.title = smartTitle(r.title, { type, vehicle, personId, year: r.year }, people);
   return { ...r, type, category, country, personId, vehicle, skip: false };
 }
@@ -367,6 +398,12 @@ export const SYNONYMS = {
   finance: ['bank', 'statement', 'loan', 'gold', 'സ്വർണ', 'ബാങ്ക്', 'ലോൺ'],
   photo: ['photo', 'ഫോട്ടോ', 'passport size'],
   signature: ['signature', 'ഒപ്പ്', 'sign'],
+};
+export const COUNTRY_SEARCH = {
+  IN: ['india', 'indian', 'kerala', 'nattil', 'naattile', 'ഇന്ത്യ', 'നാട്ടിലെ', 'കേരള'],
+  AE: ['uae', 'dubai', 'emirates', 'gulf', 'ദുബായ്', 'യുഎഇ', 'gulfile'],
+  SA: ['saudi', 'ksa', 'hajj', 'umrah'],
+  AZ: ['azerbaijan', 'baku'], GE: ['georgia'], OM: ['oman', 'muscat'],
 };
 export const RELATION_WORDS = {
   self: ['me', 'my', 'mine', 'എന്റെ', 'ente', 'njan', 'ഞാൻ'],

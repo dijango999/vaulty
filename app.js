@@ -6,7 +6,7 @@ import * as PH from './photo.js';
 import { openScanner } from './scanner.js';
 import { FORMATS, convertForShare, canConvert, toPages, isEncryptedPdf, tryPdfPassword, pdfCanvases } from './convert.js';
 import { pagesToPdf } from './scanner.js';
-import { CATEGORIES, CAT, TYPES, classify, findDuplicates, markLatest, statusOf, daysLeft, SYNONYMS, RELATION_WORDS, normalize, niceTitle, numberSeries, propertyOf, duplicateGroups, detectPerson } from './classify.js';
+import { CATEGORIES, CAT, TYPES, classify, findDuplicates, markLatest, statusOf, daysLeft, SYNONYMS, RELATION_WORDS, normalize, niceTitle, numberSeries, propertyOf, duplicateGroups, detectPerson, detectCountry, COUNTRIES, COUNTRY_SEARCH } from './classify.js';
 
 // ---------------------------------------------------------------- helpers
 const $ = (s, el = document) => el.querySelector(s);
@@ -14,7 +14,8 @@ const app = $('#app');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const fmtDate = (d) => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-const COUNTRY = { IN: '🇮🇳 India', AE: '🇦🇪 UAE', SA: '🇸🇦 Saudi', AZ: '🇦🇿 Azerbaijan', '': '' };
+const COUNTRY = new Proxy({}, { get: (_, k) => (k && COUNTRIES[k] ? `${COUNTRIES[k].flag} ${COUNTRIES[k].name}` : k ? '🌍 ' + String(k) : '') });
+const flagOf = (c) => COUNTRIES[c]?.flag || (c ? '🌍' : '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function toast(msg, ms = 2600) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), ms); }
 const safeName = (s) => String(s).replace(/[\\/:*?"<>|#%]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'file';
@@ -92,7 +93,7 @@ addEventListener('hashchange', render);
 // ---------------------------------------------------------------- document list item
 function docRow(d, opts = {}) {
   const p = person(d.personId);
-  const sub = [p?.name?.split(' ')[0], TYPES[d.type]?.label, d.vehicle, d.expiryDate ? 'exp ' + fmtDate(d.expiryDate) : d.year].filter(Boolean).join(' · ');
+  const sub = [flagOf(d.country) + (p?.name ? ' ' + p.name.split(' ')[0] : ''), TYPES[d.type]?.label, d.vehicle, d.expiryDate ? 'exp ' + fmtDate(d.expiryDate) : d.year].filter((x) => x && String(x).trim()).join(' · ');
   return `<div class="doc" data-doc="${esc(d.id)}">
     <div class="thumb${bag.has(d.id) ? ' picked' : ''}" data-pick="${esc(d.id)}" data-thumb="${esc(d.itemId || '')}" data-name="${esc(d.name)}" title="Add to share bag">${docIcon(d)}</div>
     <div class="grow"><div class="t">${esc(d.title)}${badge(d)}</div><div class="s">${esc(sub)}</div></div>
@@ -643,17 +644,21 @@ function localSearch(q, { includeOld = false } = {}) {
     .map((w) => (w.length > 4 && w.endsWith('s') && !/ss$/.test(w) ? [w, w.slice(0, -1)] : [w])).flat();
   const out = []; out.askRelation = null;
   if (!words.length) return out;
-  let personIds = new Set(), types = new Set(), cats = new Set();
+  let personIds = new Set(), types = new Set(), cats = new Set(), countries = new Set();
   const synWords = Object.entries(SYNONYMS).map(([t, ws]) => [t, ws.flatMap((x) => normalize(x).split(' ').length > 1 ? [normalize(x), ...normalize(x).split(' ').filter((p) => p.length > 3)] : [normalize(x)])]);
   for (const w of words) {
     for (const [rel, ws] of Object.entries(RELATION_WORDS)) if (ws.some((x) => x === w)) {
       const ps = vault.people.filter((p) => p.relation === rel);
       if (ps.length) ps.forEach((p) => personIds.add(p.id)); else out.askRelation = rel;
     }
+    for (const [cc, ws] of Object.entries(COUNTRY_SEARCH)) if (ws.some((x) => near(w, normalize(x)))) countries.add(cc);
     if (/^(kids?|children|child|makkal|മക്കൾ|pillers?|kuttikal|കുട്ടികൾ)$/.test(w)) { const ks = vault.people.filter((p) => ['daughter', 'son'].includes(p.relation)); if (ks.length) ks.forEach((p) => personIds.add(p.id)); else out.askRelation = 'kids'; }
     for (const p of vault.people) if ([p.name, ...(p.aliases || [])].some((a) => normalize(a).split(' ').some((x) => x.length > 2 && near(w, x)))) personIds.add(p.id);
     for (const [t, ws] of synWords) if (ws.some((x) => near(w, x))) { if (TYPES[t]) types.add(t); else cats.add(t); }
   }
+  // "my wife's…" – "my" is just possessive when a relative is named
+  const selfIds = vault.people.filter((p) => p.relation === 'self').map((p) => p.id);
+  if (personIds.size > 1 && [...personIds].some((id) => !selfIds.includes(id)) && !words.some((w) => near(w, normalize(self()?.name || '').split(' ')[0] || '~'))) selfIds.forEach((id) => personIds.delete(id));
   if (types.has('emirates_id') && types.has('visa') && !words.some((w) => near(w, 'visa'))) types.delete('visa');
   const scored = vault.docs.map((d) => {
     const p = person(d.personId);
@@ -667,7 +672,8 @@ function localSearch(q, { includeOld = false } = {}) {
     if (stat(d) === 'expired') s -= 1;
     return [s, d];
   }).filter(([s]) => s >= 2);
-  let strict = scored.filter(([, d]) => (!types.size || types.has(d.type) || cats.has(d.category)) && (!personIds.size || personIds.has(d.personId)));
+  let strict = scored.filter(([, d]) => (!types.size || types.has(d.type) || cats.has(d.category)) && (!personIds.size || personIds.has(d.personId)) && (!countries.size || countries.has(d.country)));
+  if (countries.size && !types.size && !cats.size) strict = vault.docs.filter((d) => countries.has(d.country) && (!personIds.size || personIds.has(d.personId))).map((d) => [5, d]);
   // asked about one person's document type → show only current copies unless they asked for old ones
   if (!includeOld && !words.some((w) => /^(old|archive|archived|previous|pazhaya)$/.test(w))) { const cur = strict.filter(([, d]) => stat(d) !== 'old'); if (cur.length) strict = cur; }
   const final = (strict.length ? strict : out.askRelation ? [] : scored).sort((a, b) => b[0] - a[0] || String(b[1].expiryDate || b[1].year || '').localeCompare(String(a[1].expiryDate || a[1].year || '')));
@@ -705,9 +711,10 @@ route('browse', async (kind, arg, arg2) => {
   if (kind === 'folder') return browseFolder(arg);
   if (kind === 'expiry') return browseExpiry();
   if (kind === 'archive') return browseArchive();
+  if (kind === 'country') return browseCountry(arg, arg2);
   const m = state.browseMode;
   app.innerHTML = `<div class="top"><h1 class="grow">Browse</h1><button class="iconbtn" id="refB">🔄</button></div>
-   <div class="seg"><button data-m="people" class="${m === 'people' ? 'on' : ''}">👨‍👩‍👧‍👦 People</button><button data-m="cats" class="${m === 'cats' ? 'on' : ''}">🗂️ Categories</button><button data-m="folders" class="${m === 'folders' ? 'on' : ''}">📁 Folders</button></div>
+   <div class="seg"><button data-m="people" class="${m === 'people' ? 'on' : ''}">👨‍👩‍👧‍👦 People</button><button data-m="cats" class="${m === 'cats' ? 'on' : ''}">🗂️ Categories</button><button data-m="countries" class="${m === 'countries' ? 'on' : ''}">🌍 Countries</button><button data-m="folders" class="${m === 'folders' ? 'on' : ''}">📁 Folders</button></div>
    <div id="bb"></div>
    ${vault.docs.some((d) => stat(d) === 'old') ? `<button class="folder" style="margin-top:14px" onclick="location.hash='#/browse/archive'"><span style="font-size:24px">🗄️</span><div class="grow"><b>Archive</b><div class="small muted">${vault.docs.filter((d) => stat(d) === 'old').length} older copies, kept out of the way</div></div>›</button>` : ''}`;
   app.querySelectorAll('.seg button').forEach((b) => (b.onclick = () => { state.browseMode = b.dataset.m; LS.set('browseMode', b.dataset.m); render(); }));
@@ -721,6 +728,10 @@ route('browse', async (kind, arg, arg2) => {
   } else if (m === 'cats') {
     bb.innerHTML = `<div class="list">${CATEGORIES.map((c) => { const n = vault.docs.filter((d) => d.category === c.id).length; return n ? `<button class="folder" onclick="location.hash='#/browse/cat/${c.id}'"><span style="font-size:26px">${c.icon}</span><div class="grow"><b>${esc(catLabel(c.id))}</b><div class="small muted">${esc(c.ml)} · ${n} files</div></div><span class="chip" data-rencat="${c.id}" style="padding:5px 9px">✎</span></button>` : ''; }).join('')}</div>`;
     bb.querySelectorAll('[data-rencat]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); renameCategory(b.dataset.rencat); }));
+  } else if (m === 'countries') {
+    const by = {}; vault.docs.forEach((d) => { const k = d.country || '?'; by[k] = (by[k] || 0) + 1; });
+    const order = ['IN', 'AE', ...Object.keys(by).filter((k) => !['IN', 'AE', '?'].includes(k)), '?'];
+    bb.innerHTML = `<div class="list">${order.filter((k) => by[k]).map((k) => `<button class="folder" onclick="location.hash='#/browse/country/${k}'"><span style="font-size:28px">${k === '?' ? '❔' : flagOf(k)}</span><div class="grow"><b>${k === '?' ? 'Country not known' : esc(COUNTRIES[k]?.name || k)}</b><div class="small muted">${by[k]} files</div></div>›</button>`).join('')}</div>`;
   } else {
     browseFolder('', bb);
   }
@@ -763,12 +774,16 @@ function oldToggle(all) {
 function browsePerson(pid) {
   const p = pid === '_none' ? { id: '_none', name: 'Household / shared', color: '#94a3b8' } : person(pid);
   if (!p) return (location.hash = '#/browse');
-  const all = vault.docs.filter((d) => (d.personId || '_none') === pid);
+  const mine = vault.docs.filter((d) => (d.personId || '_none') === pid);
+  const cf = state.countryFilter || '';
+  const all = cf ? mine.filter((d) => (d.country || '?') === cf) : mine;
   const shown = sortDocs(all.filter((d) => state.showOld || stat(d) !== 'old'));
   app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button>${avatar(p)}<div class="grow"><b style="font-size:19px">${esc(p.name)}</b><div class="small muted">${all.length} files</div></div></div>
+   ${(() => { const cs = [...new Set(mine.map((d) => d.country || '?'))]; return cs.length > 1 ? `<div class="chips"><button class="chip ${!cf ? 'on' : ''}" data-cf="">All countries</button>${cs.sort().map((c) => `<button class="chip ${cf === c ? 'on' : ''}" data-cf="${c}">${c === '?' ? '❔ Unknown' : flagOf(c) + ' ' + esc(COUNTRIES[c]?.name || c)}</button>`).join('')}</div>` : ''; })()}
    <div class="chips">${sortChips()}${oldToggle(all)}</div>
    ${shown.length ? groupHtml(shown, (d) => `${CAT[d.category]?.icon} ${catLabel(d.category)}`) : '<div class="empty"><div class="e">🫙</div>No documents yet</div>'}`;
   const t = $('#oldT'); if (t) t.onclick = () => { state.showOld = !state.showOld; render(); };
+  app.querySelectorAll('[data-cf]').forEach((b) => (b.onclick = () => { state.countryFilter = b.dataset.cf; render(); }));
   wireSort(); wireDocs();
 }
 
@@ -806,6 +821,20 @@ function browseCat(cid, sub) {
   const t = $('#oldT'); if (t) t.onclick = () => { state.showOld = !state.showOld; render(); };
   const rc = $('#renCat'); if (rc) rc.onclick = () => renameCategory(cid);
   app.querySelectorAll('[data-rengrp]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); renameGroup(b.dataset.kind, b.dataset.rengrp); }));
+  wireSort(); wireDocs();
+}
+
+function browseCountry(cc, pid) {
+  const all = vault.docs.filter((d) => (d.country || '?') === cc && (!pid || (d.personId || '_none') === pid));
+  const shown = sortDocs(all.filter((d) => state.showOld || stat(d) !== 'old'));
+  const title = cc === '?' ? '❔ Country not known' : `${flagOf(cc)} ${COUNTRIES[cc]?.name || cc}`;
+  const ppl = [...new Set(vault.docs.filter((d) => (d.country || '?') === cc).map((d) => d.personId || '_none'))];
+  app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><div class="grow"><b style="font-size:20px">${title}</b><div class="small muted">${all.length} files${cc === '?' ? ' – open one and set the country in Edit' : ''}</div></div></div>
+   <div class="chips"><button class="chip ${!pid ? 'on' : ''}" data-cp="">Everyone</button>${ppl.map((p) => `<button class="chip ${pid === p ? 'on' : ''}" data-cp="${esc(p)}">${esc(p === '_none' ? '🏠 Household' : (person(p)?.name || '').split(' ')[0])}</button>`).join('')}</div>
+   <div class="chips">${sortChips()}${oldToggle(all)}</div>
+   ${shown.length ? groupHtml(shown, (d) => pid ? `${CAT[d.category]?.icon || ''} ${esc(catLabel(d.category))}` : esc(person(d.personId)?.name || '🏠 Household')) : '<div class="empty">Nothing here</div>'}`;
+  app.querySelectorAll('[data-cp]').forEach((b) => (b.onclick = () => (location.hash = `#/browse/country/${cc}${b.dataset.cp ? '/' + b.dataset.cp : ''}`)));
+  const t = $('#oldT'); if (t) t.onclick = () => { state.showOld = !state.showOld; render(); };
   wireSort(); wireDocs();
 }
 
@@ -1098,7 +1127,7 @@ function editDoc(d) {
    <div class="field"><label>Document type</label><select id="e_type">${Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === d.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></div>
    <div class="field"><label>Category</label><select id="e_cat">${CATEGORIES.map((c) => `<option value="${c.id}" ${c.id === d.category ? 'selected' : ''}>${c.icon} ${esc(catLabel(c.id))}</option>`).join('')}</select></div>
    <div class="row"><div class="field grow"><label>Issue date</label><input type="date" id="e_issue" value="${esc(d.issueDate || '')}"></div><div class="field grow"><label>Expiry date</label><input type="date" id="e_exp" value="${esc(d.expiryDate || '')}"></div></div>
-   <div class="row"><div class="field grow"><label>Document number</label><input id="e_num" value="${esc(d.number || '')}" autocomplete="off"></div><div class="field" style="width:110px"><label>Country</label><select id="e_cty">${['', 'IN', 'AE', 'SA', 'AZ'].map((c) => `<option ${c === d.country ? 'selected' : ''} value="${c}">${c || '—'}</option>`).join('')}</select></div></div>
+   <div class="row"><div class="field grow"><label>Document number</label><input id="e_num" value="${esc(d.number || '')}" autocomplete="off"></div><div class="field" style="width:150px"><label>Country</label><select id="e_cty">${['', ...Object.keys(COUNTRIES)].map((c) => `<option ${c === d.country ? 'selected' : ''} value="${c}">${c ? COUNTRIES[c].flag + ' ' + COUNTRIES[c].name : '—'}</option>`).join('')}</select></div></div>
    ${d.category === 'vehicle' ? `<div class="field"><label>Vehicle</label><input id="e_veh" value="${esc(d.vehicle || '')}"></div>` : ''}
    <div class="field"><label>Status</label><select id="e_status"><option value="">Automatic</option><option value="current" ${d.status === 'current' ? 'selected' : ''}>Current</option><option value="old" ${d.status === 'old' ? 'selected' : ''}>Old / replaced</option></select></div>
    <div class="field"><label>Notes</label><textarea id="e_notes" rows="2">${esc(d.notes || '')}</textarea></div>
@@ -1111,6 +1140,7 @@ function editDoc(d) {
     if (v('e_person') !== (d.personId || '')) d.personLocked = true;
     const newTitle = v('e_title').trim() || d.title;
     if (newTitle !== d.title) { d.titleLocked = true; renameFile(d, newTitle).catch(() => {}); }
+    if (v('e_cty') !== (d.country || '')) d.countryLocked = true;
     Object.assign(d, { title: newTitle, personId: v('e_person') || null, type: v('e_type'), category: v('e_cat'), issueDate: v('e_issue'), expiryDate: v('e_exp'), number: v('e_num').trim(), country: v('e_cty'), status: v('e_status'), notes: v('e_notes').trim(), private: s.querySelector('#e_priv').checked, updated: new Date().toISOString() });
     if (s.querySelector('#e_veh')) d.vehicle = v('e_veh').trim();
     d.unsure = false;
@@ -1189,7 +1219,7 @@ function addDocument(initial) {
      <div class="field"><label>Title</label><input id="a_title" value="${esc(generic ? '' : titleFor(f0.name, c, c.personId))}" placeholder="Leave empty for an automatic clear name"></div>
      <div class="field"><label>Belongs to</label><select id="a_person"><option value="">🏠 Household / shared</option>${vault.people.map((p) => `<option value="${esc(p.id)}" ${p.id === (c.personId || self()?.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
      <div class="field"><label>Type</label><select id="a_type">${Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === c.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></div>
-     <div class="row"><div class="field grow"><label>Expiry date (optional)</label><input type="date" id="a_exp"></div><div class="field" style="width:120px"><label>Country</label><select id="a_cty">${['', 'AE', 'IN', 'SA', 'AZ'].map((x) => `<option value="${x}" ${x === (c.country || '') ? 'selected' : ''}>${x ? COUNTRY[x] : '—'}</option>`).join('')}</select></div></div>
+     <div class="row"><div class="field grow"><label>Expiry date (optional)</label><input type="date" id="a_exp"></div><div class="field" style="width:120px"><label>Country</label><select id="a_cty">${['', ...Object.keys(COUNTRIES)].map((x) => `<option value="${x}" ${x === (c.country || '') ? 'selected' : ''}>${x ? COUNTRY[x] : '—'}</option>`).join('')}</select></div></div>
      <p class="tiny muted" style="margin:-4px 0 10px">If this replaces an older copy (e.g. a new licence), the old one is archived automatically.</p>
      ${AI.aiReadEnabled() ? '<label class="row small" style="margin-bottom:12px"><input type="checkbox" id="a_ai" checked> ✨ Let AI read it and fill the details</label>' : ''}
      <button class="btn block" id="a_save">Save to Vaulty</button>`;
@@ -1898,6 +1928,7 @@ async function boot() {
     vault = await OD.loadVault();
     if (!vault) vault = await firstVault();
     vault.people ||= []; vault.docs ||= []; vault.deleted ||= []; vault.reminders ||= [];
+    if (!vault.settings?.countriesV2) { let n = 0; for (const d of vault.docs) { if (d.countryLocked) continue; const c = detectCountry(d.source?.path || d.path || d.name, d.type, d.country); if (c && c !== d.country) { d.country = c; n++; } } (vault.settings ||= {}).countriesV2 = true; if (n) save(`🌍 Countries recognised for ${n} documents`); }
     markLatest(vault.docs);
     if (location.hash === '#/inbox') location.hash = '#/';
     if (!location.hash && vault.docs.length === 0 && mode() === 'owner') location.hash = '#/import';
