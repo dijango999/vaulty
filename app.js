@@ -875,7 +875,7 @@ function askWho(rel) {
 
 // ---------------------------------------------------------------- BROWSE
 route('browse', async (kind, arg, arg2) => {
-  if (kind === 'person') return browsePerson(arg);
+  if (kind === 'person') return browsePerson(arg, arg2);
   if (kind === 'cat') return browseCat(arg, arg2);
   if (kind === 'folder') return browseFolder(arg);
   if (kind === 'expiry') return browseExpiry();
@@ -940,20 +940,38 @@ function oldToggle(all) {
   return n ? `<button class="chip ${state.showOld ? 'on' : ''}" id="oldT">🗄️ ${state.showOld ? 'Hide' : 'Show'} ${n} archived</button>` : '';
 }
 
-function browsePerson(pid) {
+function browsePerson(pid, cat) {
   const p = pid === '_none' ? { id: '_none', name: 'Household / shared', color: '#94a3b8' } : person(pid);
   if (!p) return (location.hash = '#/browse');
   const mine = vault.docs.filter((d) => (d.personId || '_none') === pid);
   const cf = state.countryFilter || '';
-  const all = cf ? mine.filter((d) => (d.country || '?') === cf) : mine;
+  const inCountry = cf ? mine.filter((d) => (d.country || '?') === cf) : mine;
+  const countryChips = (() => { const cs = [...new Set(mine.map((d) => d.country || '?'))]; return cs.length > 1 ? `<div class="chips"><button class="chip ${!cf ? 'on' : ''}" data-cf="">All countries</button>${cs.sort().map((c) => `<button class="chip ${cf === c ? 'on' : ''}" data-cf="${c}">${c === '?' ? '❔ Unknown' : flagOf(c) + ' ' + esc(COUNTRIES[c]?.name || c)}</button>`).join('')}</div>` : ''; })();
+  const header = (sub) => `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button>${avatar(p)}<div class="grow"><b style="font-size:19px">${esc(p.name)}</b><div class="small muted">${sub}</div></div></div>`;
+  const wire = () => {
+    app.querySelectorAll('[data-cf]').forEach((b) => (b.onclick = () => { state.countryFilter = b.dataset.cf; render(); }));
+    const t = $('#oldT'); if (t) t.onclick = () => { state.showOld = !state.showOld; render(); };
+    wireSort(); wireDocs();
+  };
+  if (!cat) {
+    // folders view: one tile per category
+    const live = inCountry.filter((d) => state.showOld || stat(d) !== 'old');
+    const counts = {}; live.forEach((d) => (counts[d.category] = (counts[d.category] || 0) + 1));
+    const attention = live.filter((d) => ['expired', 'expiring'].includes(stat(d)) && !muted(d));
+    app.innerHTML = header(`${mine.length} files`) + countryChips + `
+      ${attention.length ? `<div class="list" style="margin-bottom:10px">${attention.slice(0, 3).map((d) => docRow(d)).join('')}</div>` : ''}
+      <div class="grid">${CATEGORIES.filter((c) => counts[c.id]).map((c) => `<button class="cat" data-pc="${c.id}"><span class="ic">${c.icon}</span><b>${esc(catLabel(c.id))}</b><span class="ml">${esc(c.ml)}</span><span class="n">${counts[c.id]} file${counts[c.id] > 1 ? 's' : ''}</span></button>`).join('') || '<div class="empty"><div class="e">🫙</div>No documents yet</div>'}</div>
+      <div class="chips" style="margin-top:12px"><button class="chip" data-pc="_all">📄 All documents</button>${oldToggle(inCountry)}</div>`;
+    app.querySelectorAll('[data-pc]').forEach((b) => (b.onclick = () => (location.hash = `#/browse/person/${encodeURIComponent(pid)}/${b.dataset.pc}`)));
+    return wire();
+  }
+  const all = cat === '_all' ? inCountry : inCountry.filter((d) => d.category === cat);
   const shown = sortDocs(all.filter((d) => state.showOld || stat(d) !== 'old'));
-  app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button>${avatar(p)}<div class="grow"><b style="font-size:19px">${esc(p.name)}</b><div class="small muted">${all.length} files</div></div></div>
-   ${(() => { const cs = [...new Set(mine.map((d) => d.country || '?'))]; return cs.length > 1 ? `<div class="chips"><button class="chip ${!cf ? 'on' : ''}" data-cf="">All countries</button>${cs.sort().map((c) => `<button class="chip ${cf === c ? 'on' : ''}" data-cf="${c}">${c === '?' ? '❔ Unknown' : flagOf(c) + ' ' + esc(COUNTRIES[c]?.name || c)}</button>`).join('')}</div>` : ''; })()}
+  const c = CAT[cat];
+  app.innerHTML = header(cat === '_all' ? `All documents · ${all.length}` : `${c?.icon || ''} ${esc(catLabel(cat))} · ${all.length} file${all.length === 1 ? '' : 's'}`) + countryChips + `
    <div class="chips">${sortChips()}${oldToggle(all)}</div>
-   ${shown.length ? groupHtml(shown, (d) => `${CAT[d.category]?.icon} ${catLabel(d.category)}`) : '<div class="empty"><div class="e">🫙</div>No documents yet</div>'}`;
-  const t = $('#oldT'); if (t) t.onclick = () => { state.showOld = !state.showOld; render(); };
-  app.querySelectorAll('[data-cf]').forEach((b) => (b.onclick = () => { state.countryFilter = b.dataset.cf; render(); }));
-  wireSort(); wireDocs();
+   ${shown.length ? (cat === '_all' ? groupHtml(shown, (d) => `${CAT[d.category]?.icon} ${catLabel(d.category)}`) : groupHtml(shown, (d) => esc(TYPES[d.type]?.label || 'Other'))) : '<div class="empty"><div class="e">🫙</div>Nothing here</div>'}`;
+  wire();
 }
 
 function browseCat(cid, sub) {
