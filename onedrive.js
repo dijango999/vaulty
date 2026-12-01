@@ -237,7 +237,7 @@ function mergeVaults(local, remote) {
   for (const p of local.people || []) peopleById.set(p.id, { ...peopleById.get(p.id), ...p });
   const remById = new Map((remote.reminders || []).map((r) => [r.id, r]));
   for (const r of local.reminders || []) { const o = remById.get(r.id); if (!o || (r.updated || '') > (o.updated || '')) remById.set(r.id, r); }
-  return { ...remote, ...local, passwords: [...new Set([...(remote.passwords || []), ...(local.passwords || [])])], people: [...peopleById.values()], reminders: [...remById.values()], deleted: [...deleted], docs: [...byId.values()].filter((d) => !deleted.has(d.id)) };
+  return { ...remote, ...local, dupDismissed: [...new Set([...(remote.dupDismissed || []), ...(local.dupDismissed || [])])], passwords: [...new Set([...(remote.passwords || []), ...(local.passwords || [])])], people: [...peopleById.values()], reminders: [...remById.values()], deleted: [...deleted], docs: [...byId.values()].filter((d) => !deleted.has(d.id)) };
 }
 
 /** Save the index with optimistic concurrency (two phones can edit at once). */
@@ -285,7 +285,7 @@ export async function scanSource(folderPath, onProgress) {
       const j = await gfetch(url);
       for (const it of j.value) {
         if (it.folder) await walk(`/me/drive/items/${it.id}/children?$top=200&$select=id,name,size,folder,file,lastModifiedDateTime,parentReference`, prefix + it.name + '/');
-        else { files.push({ id: it.id, driveId: it.parentReference?.driveId, path: prefix + it.name, size: it.size, modified: (it.lastModifiedDateTime || '').slice(0, 10), mime: it.file?.mimeType }); onProgress?.(files.length); }
+        else { const h = it.file?.hashes || {}; files.push({ id: it.id, driveId: it.parentReference?.driveId, path: prefix + it.name, size: it.size, modified: (it.lastModifiedDateTime || '').slice(0, 10), mime: it.file?.mimeType, hash: h.quickXorHash || h.sha1Hash || h.sha256Hash || '' }); onProgress?.(files.length); }
       }
       url = j['@odata.nextLink'];
     }

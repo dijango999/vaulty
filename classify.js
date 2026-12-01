@@ -265,7 +265,7 @@ export function findDuplicates(files) {
   for (const f of files) {
     if (!f.size) continue;
     const ext = (f.path.match(/\.([a-z0-9]+)$/i) || [, ''])[1].toLowerCase().replace('jpeg', 'jpg');
-    const k = f.size + '|' + ext;
+    const k = f.hash ? 'h:' + f.hash : f.size + '|' + ext; // same fingerprint = same file, whatever its name
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(f);
   }
@@ -277,6 +277,15 @@ export function findDuplicates(files) {
     g.slice(1).forEach(f => dups.add(f.path));
   }
   return dups;
+}
+
+/** Groups of exact duplicates: [{ keep: file, copies: [files] }] (same ordering rules as findDuplicates). */
+export function duplicateGroups(files) {
+  const dups = findDuplicates(files);
+  const byKey = new Map();
+  for (const f of files) { const ext = (f.path.match(/\.([a-z0-9]+)$/i) || [, ''])[1].toLowerCase().replace('jpeg', 'jpg'); const k = f.hash ? 'h:' + f.hash : f.size + '|' + ext; if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(f); }
+  return [...byKey.values()].filter((g) => g.length > 1 && f0(g)).map((g) => ({ keep: g.find((f) => !dups.has(f.path)), copies: g.filter((f) => dups.has(f.path)) }));
+  function f0(g) { return g[0].size > 0; }
 }
 
 /**

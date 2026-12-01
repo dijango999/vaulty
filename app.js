@@ -6,7 +6,7 @@ import * as PH from './photo.js';
 import { openScanner } from './scanner.js';
 import { FORMATS, convertForShare, canConvert, toPages, isEncryptedPdf, tryPdfPassword, pdfCanvases } from './convert.js';
 import { pagesToPdf } from './scanner.js';
-import { CATEGORIES, CAT, TYPES, classify, findDuplicates, markLatest, statusOf, daysLeft, SYNONYMS, RELATION_WORDS, normalize, niceTitle, numberSeries, propertyOf } from './classify.js';
+import { CATEGORIES, CAT, TYPES, classify, findDuplicates, markLatest, statusOf, daysLeft, SYNONYMS, RELATION_WORDS, normalize, niceTitle, numberSeries, propertyOf, duplicateGroups } from './classify.js';
 
 // ---------------------------------------------------------------- helpers
 const $ = (s, el = document) => el.querySelector(s);
@@ -297,6 +297,65 @@ route('review', async () => {
   };
 });
 
+
+// ---------------------------------------------------------------- DUPLICATES (same document, different names)
+const DUP_TYPES = new Set(['passport', 'emirates_id', 'visa', 'aadhaar', 'pan', 'voter_id', 'driving_license', 'birth_certificate', 'marriage_certificate', 'ration_card', 'vehicle_registration', 'vehicle_insurance', 'health_insurance', 'tenancy', 'property_tax']);
+function dupGroups() {
+  const dismissed = new Set(vault.dupDismissed || []);
+  const groups = []; const seen = new Set();
+  const add = (kind, docs, why) => {
+    const key = kind + ':' + docs.map((d) => d.id).sort().join(',');
+    if (docs.length < 2 || dismissed.has(key) || seen.has(key)) return;
+    seen.add(key); groups.push({ key, kind, why, docs });
+  };
+  const by = (fn) => { const m = new Map(); for (const d of vault.docs) { const k = fn(d); if (!k) continue; if (!m.has(k)) m.set(k, []); m.get(k).push(d); } return [...m.values()]; };
+  for (const g of by((d) => d.hash && 'h' + d.hash)) add('exact', g, 'Exactly the same file');
+  for (const g of by((d) => d.number && d.number.replace(/\W/g, '').length >= 5 && (d.type + '|' + d.number.replace(/\W/g, '').toUpperCase()))) add('number', g, 'Same document number');
+  for (const g of by((d) => DUP_TYPES.has(d.type) && d.personId && stat(d) !== 'old' && [d.personId, d.type, d.country, d.vehicle, d.property, d.expiryDate || d.year].join('|'))) add('maybe', g, 'Same person, type and year');
+  return groups;
+}
+
+route('dupes', async () => {
+  const gs = dupGroups();
+  const label = { exact: '🟥 Exact copy', number: '🟧 Same number', maybe: '🟨 Possible repeat' };
+  app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><div class="grow"><b style="font-size:20px">Possible duplicates</b><div class="small muted">${gs.length} group${gs.length === 1 ? '' : 's'} to check</div></div></div>
+    ${gs.length ? '' : '<div class="empty"><div class="e">✨</div>No duplicates found.</div>'}
+    <div class="list">${gs.map((g, gi) => `<div class="card" data-g="${gi}"><div class="row"><b class="grow">${label[g.kind]}</b><span class="tiny muted">${esc(g.why)}</span></div>
+      <div class="list" style="margin:8px 0">${g.docs.map((d) => `<div class="doc" data-doc="${esc(d.id)}"><div class="thumb" data-thumb="${esc(d.itemId || '')}" data-name="${esc(d.name)}">${docIcon(d)}</div><div class="grow"><div class="t">${esc(d.title)}</div><div class="s">${esc(extOf(d.name).slice(1).toUpperCase())} · ${d.size ? Math.round(d.size / 1024) + ' KB' : ''} · ${esc((d.source?.path || d.path || '').split('/').slice(-2).join('/'))}</div></div><button class="share" data-del="${esc(d.id)}" title="Remove this copy">🗑</button></div>`).join('')}</div>
+      <div class="btns"><button class="btn light grow" data-keep="${gi}">Keep all – not duplicates</button>${g.docs.every((d) => isImg(d.name) || isPdf(d.name)) ? `<button class="btn ghost grow" data-merge="${gi}">📚 Merge into one PDF</button>` : ''}</div></div>`).join('')}</div>`;
+  app.querySelectorAll('[data-doc]').forEach((el) => (el.onclick = (e) => { if (!e.target.closest('[data-del]')) openDoc(el.dataset.doc); }));
+  lazyThumbs(app);
+  app.querySelectorAll('[data-keep]').forEach((b) => (b.onclick = async () => { (vault.dupDismissed ||= []).push(gs[+b.dataset.keep].key); await save('Marked as not duplicates'); render(); }));
+  app.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async (e) => {
+    e.stopPropagation();
+    const d = vault.docs.find((x) => x.id === b.dataset.del);
+    if (!confirm(`Remove "${d.title}" from Vaulty?\n\nOnly this copy in Apps › Vaulty goes to the OneDrive recycle bin. Your original folder is not touched.`)) return;
+    try { if (d.itemId) await OD.deleteItem(d.itemId); } catch (err) { if (err.status !== 404) return toast(err.message); }
+    vault.docs = vault.docs.filter((x) => x !== d); (vault.deleted ||= []).push(d.id); bag.delete(d.id);
+    await save('Removed'); render();
+  }));
+  app.querySelectorAll('[data-merge]').forEach((b) => (b.onclick = async () => {
+    const g = gs[+b.dataset.merge];
+    const docs = [...g.docs].sort((x, y) => (/front|_a\b| a\./i.test(y.name) ? 1 : 0) - (/front|_a\b| a\./i.test(x.name) ? 1 : 0) || x.name.localeCompare(y.name));
+    if (docs.some((d) => d.locked && !d.pdfPassword)) return toast('Unlock the password-protected PDF first');
+    b.disabled = true; b.textContent = 'Merging…';
+    try {
+      const pages = [];
+      for (const d of docs) pages.push(...(await toPages(await OD.getBlob(d.itemId), d.name, d.pdfPassword)));
+      const base = docs[0];
+      const pdf = new File([await pagesToPdf(pages)], safeName(base.title.replace(/ \((front|back|\d+ of \d+)\)/ig, '')) + '.pdf', { type: 'application/pdf' });
+      const folder = (base.path || '').split('/').slice(0, -1).join('/') || folderFor({ ...base, vehicle: base.vehicle ? { name: base.vehicle } : null }, base.personId);
+      const it = await OD.upload(`${folder}/${pdf.name}`, pdf);
+      const nd = { ...base, id: uid(), itemId: it.id, name: it.name, path: `${folder}/${it.name}`, size: pdf.size, hash: it.file?.hashes?.quickXorHash || '', title: pdf.name.replace(/\.pdf$/, ''), locked: false, pdfPassword: undefined, added: new Date().toISOString(), updated: new Date().toISOString() };
+      vault.docs.push(nd);
+      if (confirm(`Merged into "${nd.title}" (${pages.length} pages).\n\nRemove the ${docs.length} separate copies from Vaulty now?`)) {
+        for (const d of docs) { try { await OD.deleteItem(d.itemId); } catch {} vault.docs = vault.docs.filter((x) => x !== d); (vault.deleted ||= []).push(d.id); }
+      } else (vault.dupDismissed ||= []).push(g.key);
+      await save('Merged 📚'); render();
+    } catch (err) { toast(err.message); b.disabled = false; b.textContent = '📚 Merge into one PDF'; }
+  }));
+});
+
 // ---------------------------------------------------------------- SHARE BAG (pick documents from anywhere, share together)
 const bag = new Set(LS.get('bag', []));
 function togglePick(id) {
@@ -383,6 +442,7 @@ route('home', async () => {
     <button class="iconbtn" id="addBtn" title="Add document">＋</button></div>
   <div class="search"><span>🔎</span><input id="q" placeholder="Search… passport, ആധാർ, car insurance" enterkeyhint="search"></div>
   <div id="sres"></div>
+  ${(() => { const n = dupGroups().length; return n ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/dupes'"><b>📑 ${n} possible duplicate${n > 1 ? 's' : ''}</b><span class="small">Same document saved more than once – check & tidy</span></button>` : ''; })()}
   ${vault.docs.some((d) => d.unsure) ? `<button class="alert amber" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/review'"><b>🤔 ${vault.docs.filter((d) => d.unsure).length} documents need sorting</b><span class="small">Tell Vaulty whose they are and where they go</span></button>` : ''}
   <div class="chips"><button class="chip" data-quick="scan">📄 Scan</button><button class="chip" data-quick="upload">📎 Upload</button><button class="chip" data-quick="paste">📋 Paste</button></div>
   ${vault.docs.length === 0 ? `<div class="card" style="margin-top:14px"><b>Let's fill your vault 📥</b><p class="small muted">Copy your existing OneDrive documents into Vaulty. Your original folder stays exactly as it is.</p><a class="btn" href="#/import">Import my documents</a></div>` : ''}
@@ -779,7 +839,7 @@ function newDoc(f, c) {
   return {
     id: uid(), itemId: f.itemId, name: f.name, path: f.vaultPath || '', title: c.title, personId: c.personId || null,
     type: c.type, category: c.category, country: c.country || '', vehicle: c.vehicle?.name || (typeof c.vehicle === 'string' ? c.vehicle : null), property: c.property || null, year: c.year,
-    old: !!c.old, size: f.size, modified: f.modified, added: now, updated: now, private: priv,
+    old: !!c.old, size: f.size, modified: f.modified, added: now, updated: now, private: priv, hash: f.hash || '',
     source: f.source || null,
   };
 }
@@ -843,6 +903,9 @@ function addDocument(initial) {
           if (typedTitle) d.titleLocked = true;
           if (!typedTitle) await renameFile(d, d.title).catch(() => {});
           d.expiryDate = s.querySelector('#a_exp').value; d.personLocked = !!pid; d.year = d.expiryDate ? +d.expiryDate.slice(0, 4) : new Date().getFullYear();
+          d.hash = it.file?.hashes?.quickXorHash || it.file?.hashes?.sha1Hash || '';
+          const twin = d.hash && vault.docs.find((x) => x.hash === d.hash);
+          if (twin) toast(`📑 This is the same file as “${twin.title}” – see Duplicates`, 5000);
           vault.docs.push(d); last = d;
           if (isPdf(d.name) && await isEncryptedPdf(f).catch(() => false)) { d.locked = true; await autoUnlock(d).catch(() => {}); }
           if (s.querySelector('#a_ai')?.checked && !d.private) { try { await aiReadDoc(d, true); if (typedTitle) d.title = typedTitle; } catch (err) { toast(err.message); } }
@@ -1231,7 +1294,7 @@ route('import', async () => {
         const list = pick(); const byCat = {}; const byP = {};
         list.forEach(({ c }) => { byCat[c.category || 'other'] = (byCat[c.category || 'other'] || 0) + 1; const pn = person(c.personId)?.name || 'Household'; byP[pn] = (byP[pn] || 0) + 1; });
         const mb = (list.reduce((a, x) => a + (x.f.size || 0), 0) / 1048576).toFixed(0);
-        box.innerHTML = `<div class="card"><b>${files.length} files found</b> · ${already.size ? already.size + ' already in Vaulty · ' : ''}${dups.size} exact duplicates · ${items.filter((x) => x.c.skip).length} videos/audio/system files
+        box.innerHTML = `<div class="card"><b>${files.length} files found</b> · ${already.size ? already.size + ' already in Vaulty · ' : ''}${dups.size ? `<a href="#" id="seeDup">${dups.size} duplicate copies</a>` : '0 duplicates'} · ${items.filter((x) => x.c.skip).length} videos/audio/system files
           <label class="row small" style="margin-top:10px"><input type="checkbox" id="o_d" ${opts.dups ? 'checked' : ''}> Include duplicate copies</label>
           <label class="row small"><input type="checkbox" id="o_m" ${opts.media ? 'checked' : ''}> Include videos, audio & design files</label>
           <h2>Will copy ${list.length} files (${mb} MB)</h2>
@@ -1241,6 +1304,7 @@ route('import', async () => {
           <div style="height:14px"></div><button class="btn block" id="go">📥 Copy ${list.length} files into Vaulty</button>
           <p class="tiny muted">You can leave this screen open; if it stops, tap Scan again and it continues where it left off.</p></div>`;
         $('#o_d').onchange = (e) => { opts.dups = e.target.checked; sum(); };
+        const sd = $('#seeDup'); if (sd) sd.onclick = (e) => { e.preventDefault(); const gs = duplicateGroups(files); sheet(`<b style="font-size:19px">📑 ${dups.size} duplicate copies</b><p class="small muted">Same file saved under different names or in different folders. Only the first one is copied (tick “Include duplicate copies” to keep them all).</p><div class="list">${gs.slice(0, 80).map((g) => `<div class="card small"><b>✓ ${esc(g.keep.path)}</b>${g.copies.map((c) => `<div class="muted" style="word-break:break-all">＝ ${esc(c.path)}</div>`).join('')}</div>`).join('')}</div>`); };
         $('#o_m').onchange = (e) => { opts.media = e.target.checked; sum(); };
         $('#go').onclick = () => runImport(list, box);
         const hs = $('#helpSort');
@@ -1310,7 +1374,7 @@ async function runImport(list, box) {
       let name = safeName(c.title) + ext;
       for (let k = 2; used.has((folder + '/' + name).toLowerCase()); k++) name = safeName(c.title) + ` (${k})` + ext;
       used.add((folder + '/' + name).toLowerCase());
-      const meta = { name, folder, src: { id: f.id, driveId: f.driveId, path: f.path }, size: f.size, modified: f.modified, c: { ...c, vehicle: c.vehicle?.name || c.vehicle || null } };
+      const meta = { name, folder, hash: f.hash, src: { id: f.id, driveId: f.driveId, path: f.path }, size: f.size, modified: f.modified, c: { ...c, vehicle: c.vehicle?.name || c.vehicle || null } };
       try {
         const folderId = await OD.requestCopy(f, folder, name).catch(() => false);
         if (folderId) { vault.pending.push({ ...meta, folderId }); }
@@ -1342,7 +1406,7 @@ async function runImport(list, box) {
 }
 
 function addImported(meta, it) {
-  const nd = newDoc({ itemId: it.id, name: it.name || meta.name, vaultPath: `${meta.folder}/${it.name || meta.name}`, size: meta.size, modified: meta.modified, path: meta.src.path, source: { id: meta.src.id, path: meta.src.path } }, meta.c);
+  const nd = newDoc({ itemId: it.id, name: it.name || meta.name, vaultPath: `${meta.folder}/${it.name || meta.name}`, size: meta.size, modified: meta.modified, hash: meta.hash || it.file?.hashes?.quickXorHash || it.file?.hashes?.sha1Hash || '', path: meta.src.path, source: { id: meta.src.id, path: meta.src.path } }, meta.c);
   if (isUnsure(meta.c) && !meta.c.reviewed) nd.unsure = true;
   vault.docs.push(nd);
   return nd;
@@ -1388,6 +1452,7 @@ route('more', async (sub) => {
      <button class="folder" id="shareV"><span style="font-size:24px">🤝</span><div class="grow"><b>Share with my wife / family</b><div class="small muted">Use Vaulty on another phone</div></div>›</button>
      ${root.webUrl ? `<a class="folder" href="${esc(root.webUrl)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span style="font-size:24px">☁️</span><div class="grow"><b>Open vault folder in OneDrive</b><div class="small muted">Apps › Vaulty</div></div>›</a>` : ''}
      <button class="folder" onclick="location.hash='#/review'"><span style="font-size:24px">🤔</span><div class="grow"><b>Needs sorting</b><div class="small muted">${vault.docs.filter((d) => d.unsure).length} unclear documents</div></div>›</button>
+     <button class="folder" onclick="location.hash='#/dupes'"><span style="font-size:24px">📑</span><div class="grow"><b>Duplicates</b><div class="small muted">Same document with different names</div></div>›</button>
      <button class="folder" id="locks"><span style="font-size:24px">🔑</span><div class="grow"><b>Password-protected PDFs</b><div class="small muted">${vault.docs.filter((d) => d.locked).length ? vault.docs.filter((d) => d.locked && !d.pdfPassword).length + ' still locked · ' + vault.docs.filter((d) => d.pdfPassword).length + ' unlocked' : 'Find locked PDFs and save their passwords'}</div></div>›</button>
      <button class="folder" id="tidy"><span style="font-size:24px">🏷️</span><div class="grow"><b>Tidy up names</b><div class="small muted">Clear names like “Shaheer – Passport – 2025”, numbered in date order</div></div>›</button>
      <button class="folder" id="exp"><span style="font-size:24px">📊</span><div class="grow"><b>Export list (CSV)</b><div class="small muted">All documents with expiry dates</div></div>›</button>
