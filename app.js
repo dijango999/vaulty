@@ -620,25 +620,44 @@ route('home', async () => {
     const v = q.value.trim();
     const box = $('#sres');
     if (!v) { box.innerHTML = ''; return; }
-    const res = localSearch(v).slice(0, 25);
+    const all = localSearch(v); const res = all.slice(0, 25);
+    if (all.askRelation && !q.dataset.asked) { q.dataset.asked = '1'; askWho(all.askRelation).then(() => q.oninput()); }
     box.innerHTML = res.length ? `<div class="list">${res.map((d) => docRow(d)).join('')}</div>` : `<p class="muted small">Nothing found. Try <a href="#/ask">Ask ✨</a>.</p>`;
     wireDocs(box);
   };
 });
 
 // ---------------------------------------------------------------- local search (no AI)
+function lev(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 9;
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return dp[a.length][b.length];
+}
+const near = (w, x) => w === x || (w.length > 3 && x.startsWith(w)) || (w.length >= 5 && x.length >= 5 && lev(w, x) <= (w.length >= 8 ? 2 : 1));
+
+/** Search without AI. Understands "wife's", plurals, small typos, Malayalam words. Returns docs; sets .askRelation when e.g. no one is marked as wife. */
 function localSearch(q, { includeOld = false } = {}) {
-  const words = normalize(q).split(/[\s,.?]+/).filter((w) => w.length > 1);
-  if (!words.length) return [];
+  const words = normalize(q).replace(/['’`]s\b/g, '').replace(/['’`]/g, '').split(/[\s,.?!]+/).filter((w) => w.length > 1)
+    .map((w) => (w.length > 4 && w.endsWith('s') && !/ss$/.test(w) ? [w, w.slice(0, -1)] : [w])).flat();
+  const out = []; out.askRelation = null;
+  if (!words.length) return out;
   let personIds = new Set(), types = new Set(), cats = new Set();
+  const synWords = Object.entries(SYNONYMS).map(([t, ws]) => [t, ws.flatMap((x) => normalize(x).split(' ').length > 1 ? [normalize(x), ...normalize(x).split(' ').filter((p) => p.length > 3)] : [normalize(x)])]);
   for (const w of words) {
-    for (const [rel, ws] of Object.entries(RELATION_WORDS)) if (ws.some((x) => x === w)) vault.people.filter((p) => p.relation === rel).forEach((p) => personIds.add(p.id));
-    for (const p of vault.people) if ([p.name, ...(p.aliases || [])].some((a) => normalize(a).split(' ').includes(w))) personIds.add(p.id);
-    for (const [t, ws] of Object.entries(SYNONYMS)) if (ws.some((x) => normalize(x) === w || (w.length > 3 && normalize(x).startsWith(w)))) { if (TYPES[t]) types.add(t); else cats.add(t); }
+    for (const [rel, ws] of Object.entries(RELATION_WORDS)) if (ws.some((x) => x === w)) {
+      const ps = vault.people.filter((p) => p.relation === rel);
+      if (ps.length) ps.forEach((p) => personIds.add(p.id)); else out.askRelation = rel;
+    }
+    if (/^(kids?|children|child|makkal|മക്കൾ|pillers?|kuttikal|കുട്ടികൾ)$/.test(w)) { const ks = vault.people.filter((p) => ['daughter', 'son'].includes(p.relation)); if (ks.length) ks.forEach((p) => personIds.add(p.id)); else out.askRelation = 'daughter'; }
+    for (const p of vault.people) if ([p.name, ...(p.aliases || [])].some((a) => normalize(a).split(' ').some((x) => x.length > 2 && near(w, x)))) personIds.add(p.id);
+    for (const [t, ws] of synWords) if (ws.some((x) => near(w, x))) { if (TYPES[t]) types.add(t); else cats.add(t); }
   }
+  if (types.has('emirates_id') && types.has('visa') && !words.some((w) => near(w, 'visa'))) types.delete('visa');
   const scored = vault.docs.map((d) => {
     const p = person(d.personId);
-    const hay = normalize([d.title, d.name, TYPES[d.type]?.label, catLabel(d.category), d.vehicle, d.number, p?.name, d.year, d.ai?.summary_en, d.ai?.summary_ml, d.notes, d.path].join(' '));
+    const hay = normalize([d.title, d.name, TYPES[d.type]?.label, catLabel(d.category), d.vehicle, d.property, d.number, p?.name, d.year, d.ai?.summary_en, d.ai?.summary_ml, d.notes].join(' '));
     let s = 0;
     for (const w of words) if (hay.includes(w)) s += 2;
     if (personIds.size) s += personIds.has(d.personId) ? 4 : -3;
@@ -648,10 +667,27 @@ function localSearch(q, { includeOld = false } = {}) {
     if (stat(d) === 'expired') s -= 1;
     return [s, d];
   }).filter(([s]) => s >= 2);
-  // If the question names a document type and/or a person, keep only those matches
-  const strict = scored.filter(([, d]) => (!types.size || types.has(d.type) || cats.has(d.category)) && (!personIds.size || personIds.has(d.personId)));
-  if (strict.length) scored.splice(0, scored.length, ...strict);
-  return scored.sort((a, b) => b[0] - a[0] || String(b[1].year || '').localeCompare(String(a[1].year || ''))).map(([, d]) => d);
+  let strict = scored.filter(([, d]) => (!types.size || types.has(d.type) || cats.has(d.category)) && (!personIds.size || personIds.has(d.personId)));
+  // asked about one person's document type → show only current copies unless they asked for old ones
+  if (!includeOld && !words.some((w) => /^(old|archive|archived|previous|pazhaya)$/.test(w))) { const cur = strict.filter(([, d]) => stat(d) !== 'old'); if (cur.length) strict = cur; }
+  const final = (strict.length ? strict : out.askRelation ? [] : scored).sort((a, b) => b[0] - a[0] || String(b[1].expiryDate || b[1].year || '').localeCompare(String(a[1].expiryDate || a[1].year || '')));
+  out.push(...final.map(([, d]) => d));
+  return out;
+}
+
+/** Ask once who "wife"/"daughter"/… is, and remember it. */
+function askWho(rel) {
+  return new Promise((resolve) => {
+    const label = { self: 'you', wife: 'your wife', husband: 'your husband', daughter: 'your daughter', son: 'your son', father: 'your father (Uppa)', mother: 'your mother (Umma)' }[rel] || rel;
+    const multi = ['daughter', 'son'].includes(rel);
+    const s = sheet(`<b style="font-size:19px">Who is ${esc(label)}?</b><p class="small muted">Tap ${multi ? 'everyone who is' : 'the person'} – Vaulty remembers it.</p>
+      <div class="list">${vault.people.map((p) => `<button class="folder" data-who="${esc(p.id)}">${avatar(p)}<div class="grow"><b>${esc(p.name)}</b><div class="small muted">${esc(p.relation || '')}</div></div><span data-tick></span></button>`).join('')}</div>
+      ${multi ? '<button class="btn block" id="who_ok" style="margin-top:10px">Done</button>' : ''}`);
+    const chosen = new Set();
+    const finish = async () => { vault.people.forEach((p) => { if (chosen.has(p.id)) p.relation = rel; }); await save('Remembered ✔︎'); s.close(); resolve(chosen.size > 0); };
+    s.querySelectorAll('[data-who]').forEach((b) => (b.onclick = () => { if (multi) { chosen.has(b.dataset.who) ? chosen.delete(b.dataset.who) : chosen.add(b.dataset.who); b.querySelector('[data-tick]').textContent = chosen.has(b.dataset.who) ? '✓' : ''; } else { chosen.add(b.dataset.who); finish(); } }));
+    const ok = s.querySelector('#who_ok'); if (ok) ok.onclick = finish;
+  });
 }
 
 // ---------------------------------------------------------------- BROWSE
@@ -1397,6 +1433,8 @@ route('ask', async () => {
     state.chat.push({ role: 'model', text: '…' }); draw();
     const slot = state.chat[state.chat.length - 1];
     try {
+      const pre = localSearch(text);
+      if (pre.askRelation) await askWho(pre.askRelation);
       if (AI.aiEnabled()) {
         const visible = vault.docs.filter((d) => !d.private);
         const lines = visible.map((d) => [d.id, d.title, person(d.personId)?.name || 'Household', d.type, d.category, d.country, d.expiryDate || '', stat(d), d.vehicle || '', d.year || ''].join(' | ')).join('\n');
@@ -1406,8 +1444,10 @@ route('ask', async () => {
         slot.text = r.answer || 'Here you go:';
         slot.docs = r.doc_ids.filter((id) => visible.some((d) => d.id === id));
       } else {
-        const res = localSearch(text).slice(0, 6);
-        slot.text = res.length ? `Found ${res.length} match${res.length > 1 ? 'es' : ''}:` : 'I couldn\'t find that. Try different words, or turn on free AI in More → AI for smarter answers.';
+        let res = localSearch(text);
+        if (res.askRelation) { slot.text = '…'; draw(); if (await askWho(res.askRelation)) res = localSearch(text); }
+        res = res.slice(0, 6);
+        slot.text = res.length ? (res.length === 1 ? 'Here it is:' : `Found ${res.length}:`) : 'I couldn\'t find that. Try different words, or turn on free AI in More → AI for smarter answers.';
         slot.docs = res.map((d) => d.id);
       }
     } catch (e) {
