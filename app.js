@@ -2332,8 +2332,27 @@ function keysSetup() {
     $('#mpGo').disabled = true; $('#mpGo').textContent = 'Locking…';
     try { await K.create(OD, a); } catch (e) { toast(e.message); $('#mpGo').disabled = false; $('#mpGo').textContent = 'Try again'; return; }
     try { if (await K.bioAvailable()) { await K.addBio(OD); toast(`🔑 Keys created – ${K.bioName()} is on`); } else toast('🔑 Keys created'); } catch (e) { toast(`Keys created. ${K.bioName()} not turned on: ${e.message}`, 5000); }
-    render();
+    await render(); showRecoveryCode();
   };
+}
+
+/** Make a new recovery code and help the user keep it (email to self / copy / print). */
+async function showRecoveryCode() {
+  const code = K.newCode();
+  try { await K.setRecoveryCode(OD, code); } catch (e) { return toast(e.message); }
+  const me = LS.get('me') || {};
+  const mail = me.mail || me.userPrincipalName || '';
+  const body = `Vaulty Keys – recovery code\n\n${code}\n\nUse it in Vaulty › Keys › "Forgot? Use recovery code" if Face ID and your recovery password don't work.\nKeep this email private. Made ${new Date().toLocaleDateString('en-GB')}.`;
+  const s = sheet(`<h2 style="margin-top:0">🧾 Your recovery code</h2>
+    <p class="small muted" style="margin-top:-6px">If you forget your password, this code opens Keys. Keep it somewhere only you can reach.</p>
+    <div class="card" style="text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:20px;font-weight:700;letter-spacing:1px;user-select:all">${code.replace(/-/g, '-<wbr>')}</div>
+    <div class="btns"><a class="btn grow" href="mailto:${encodeURIComponent(mail)}?subject=${encodeURIComponent('Vaulty recovery code')}&body=${encodeURIComponent(body)}">✉️ Email it to myself</a><button class="btn ghost" id="rcC">📋 Copy</button><button class="btn ghost" id="rcP">🖨 Print</button></div>
+    <div class="note small" style="margin-top:10px">Only one code works at a time – making a new one cancels the old one. Anyone with this code <b>and</b> your Microsoft login could open Keys, so keep that email account protected.</div>
+    <button class="btn ghost block" data-x style="margin-top:10px">Done – I've saved it</button>`);
+  s.classList.add('keys');
+  s.querySelector('[data-x]').onclick = () => { s.close(); if (location.hash.startsWith('#/keys') && K.isUnlocked()) keysList(); };
+  $('#rcC', s).onclick = () => copySecret(code, 'Recovery code');
+  $('#rcP', s).onclick = () => { const w = window.open('', '_blank'); if (!w) return; w.document.write(`<title>Vaulty recovery code</title><body style="font-family:system-ui;padding:40px"><h2>Vaulty Keys – recovery code</h2><p style="font:700 26px ui-monospace,Menlo,monospace;letter-spacing:2px">${code}</p><p>Use in Vaulty › Keys › "Forgot? Use recovery code". Keep this paper safe at home.</p><p>${new Date().toLocaleDateString('en-GB')}</p></body>`); w.document.close(); w.print(); };
 }
 
 async function keysUnlock() {
@@ -2343,7 +2362,17 @@ async function keysUnlock() {
       <button class="btn ghost block" id="usePw" style="margin-top:10px">Use recovery password</button>` : ''}
     <form class="card" id="ulF" autocomplete="off" ${bio ? 'hidden' : ''} style="margin-top:12px"><div class="field"><input id="mp" type="password" autocomplete="current-password" placeholder="Recovery password"></div>
     <button class="btn block" id="ulB">Unlock</button></form>
+    <button class="pill" id="forgot" style="display:block;margin:14px auto 0">Forgot password? Use recovery code</button>
     <p class="small muted" style="text-align:center">Locks again after 5 minutes, or when you leave the app.</p>`;
+  $('#forgot').onclick = async () => {
+    const c = prompt('Type your recovery code (from your email or the printed paper)'); if (!c) return;
+    try {
+      await K.unlockCode(OD, c);
+      const p = prompt('Unlocked ✔︎  Now choose a NEW recovery password (at least 8 characters)');
+      if (p && p.length >= 8) { await K.changePassword(OD, p); toast('🔁 New password saved'); }
+      render();
+    } catch (e) { toast(e.message, 4000); }
+  };
   const bioGo = async () => {
     const b = $('#bioB'); b.disabled = true;
     try { await K.unlockBio(OD); render(); }
@@ -2377,6 +2406,7 @@ function keysList() {
   app.querySelectorAll('[data-kk]').forEach((b) => (b.onclick = () => { keysFilter.kind = b.dataset.kk; keysList(); }));
   app.querySelectorAll('[data-ke]').forEach((b) => (b.onclick = () => openKey(b.dataset.ke)));
   $('#kLock').onclick = () => { K.lock(); render(); };
+  if (!K.hasCode()) { const ban = $('#bioBan'); ban.insertAdjacentHTML('afterend', `<button class="folder" id="rcBan" style="margin-bottom:10px;width:100%"><span style="font-size:24px">🧾</span><div class="grow"><b>Get a recovery code</b><div class="small muted">So you can get in even if you forget your password</div></div>›</button>`); $('#rcBan').onclick = () => { $('#rcBan').remove(); showRecoveryCode(); }; }
   if (!K.thisDeviceHasBio()) K.bioAvailable().then((ok) => { const ban = $('#bioBan'); if (!ok || !ban) return;
     ban.innerHTML = `<button class="folder" id="bioOn" style="margin-bottom:10px;width:100%"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>Turn on ${K.bioName()} here</b><div class="small muted">Open Keys with ${K.bioName()} or your device passcode</div></div>›</button>`;
     $('#bioOn').onclick = async () => { try { await K.addBio(OD); toast(`✅ ${K.bioName()} is on`); ban.innerHTML = ''; } catch (e) { if (e.name !== 'NotAllowedError') toast(e.message, 4500); } }; });
@@ -2387,11 +2417,13 @@ function keysList() {
     const s = sheet(`<h2 style="margin-top:0">Keys</h2><div class="list">
       <button class="folder" id="m1"><span style="font-size:24px">📥</span><div class="grow"><b>Import from a document</b><div class="small muted">Word (.docx), text or RTF – read on this device</div></div>›</button>
       <button class="folder" id="m4"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>${K.thisDeviceHasBio() ? `${K.bioName()} is on for this device` : `Turn on ${K.bioName()} on this device`}</b><div class="small muted">${K.passkeys().map((w) => w.device).join(', ') || 'No devices yet'}</div></div>›</button>
+      <button class="folder" id="m5"><span style="font-size:24px">🧾</span><div class="grow"><b>${K.hasCode() ? 'Make a new recovery code' : 'Get a recovery code'}</b><div class="small muted">Email it to yourself or print it – opens Keys if you forget the password</div></div>›</button>
       <button class="folder" id="m2"><span style="font-size:24px">🔁</span><div class="grow"><b>Change recovery password</b></div>›</button>
       <button class="folder" id="m3"><span style="font-size:24px">🔒</span><div class="grow"><b>Lock now</b></div>›</button></div>`);
     s.classList.add('keys');
     $('#m1', s).onclick = () => { s.close(); importKeys(); };
     $('#m3', s).onclick = () => { s.close(); K.lock(); render(); };
+    $('#m5', s).onclick = () => { if (K.hasCode() && !confirm('Make a new code? The old one will stop working.')) return; s.close(); showRecoveryCode(); };
     $('#m4', s).onclick = async () => { if (K.thisDeviceHasBio()) return toast(`${K.bioName()} already unlocks Keys here`); try { await K.addBio(OD); toast(`✅ ${K.bioName()} is on`); s.close(); keysList(); } catch (e) { if (e.name !== 'NotAllowedError') toast(e.message, 4500); } };
     $('#m2', s).onclick = async () => {
       const a = prompt('New recovery password (at least 8 characters)'); if (!a) return;

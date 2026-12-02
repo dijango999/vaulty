@@ -148,6 +148,28 @@ export async function unlockBio(OD) {
   S.data = JSON.parse(td.decode(await open_(S.dk, S.file))); touch();
   LSset('keysCred', credId);
 }
+// ---------------------------------------------------------------- recovery code (a second spare key you can email / print)
+const CODE_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export const normCode = (c) => String(c).toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/O/g, '0').replace(/I/g, '1');
+export function newCode() {
+  const r = crypto.getRandomValues(new Uint8Array(25));
+  return [...r].map((x) => CODE_ABC[x % 32]).join('').match(/.{5}/g).join('-');
+}
+export const hasCode = () => (S.file?.wraps || []).some((w) => w.type === 'code');
+export async function setRecoveryCode(OD, code) {
+  if (!S.dk) throw new Error('Unlock first');
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const w = { type: 'code', salt: b64(salt), iter: 200000, added: new Date().toISOString(), ...(await seal(await deriveKey(normCode(code), salt, 200000), S.dkRaw)) };
+  await loadFile(OD).catch(() => {});
+  await writeFile(OD, [...(S.file.wraps || []).filter((x) => x.type !== 'code'), w]);
+}
+export async function unlockCode(OD, code) {
+  await loadFile(OD);
+  const w = (S.file?.wraps || []).find((x) => x.type === 'code'); if (!w) throw new Error('No recovery code was set up');
+  let raw; try { raw = await open_(await deriveKey(normCode(code), unb64(w.salt), w.iter), w); } catch { throw new Error('That recovery code is not right'); }
+  await useDataKey(raw);
+  S.data = JSON.parse(td.decode(await open_(S.dk, S.file))); touch();
+}
 export async function removeBio(OD, credId) { await writeFile(OD, (S.file.wraps || []).filter((x) => x.credId !== credId)); }
 
 // ---------------------------------------------------------------- reading your existing notes (.docx / .txt / .rtf) on the device
