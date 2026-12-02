@@ -328,6 +328,20 @@ nav.tabs .brand,nav.tabs .kbd{display:none}
 .splash img{width:112px;height:112px;border-radius:26px;box-shadow:0 18px 50px rgba(123,92,255,.35)}
 .splash .spin{border-color:var(--card2);border-top-color:var(--ink)}
 .hero .logo{background:url(icons/icon-192.png?v=2) center/cover;color:transparent;border-radius:24px}
+.ksec{font-size:13px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:16px 4px 6px}
+.kgroup{background:var(--card);border-radius:18px;overflow:hidden}
+.krow{display:flex;align-items:center;gap:6px;padding:11px 10px 11px 16px;border-bottom:1px solid var(--line)}
+.krow:last-child{border-bottom:0}
+.kl{font-size:12.5px;color:var(--muted)}
+.kv{font-size:17px;font-weight:600;word-break:break-all;margin-top:1px}
+.kv.mono{font-family:ui-monospace,Menlo,monospace;letter-spacing:.5px}
+.kbtn{border:0;background:var(--card2);color:var(--ink);width:38px;height:38px;border-radius:12px;font-size:16px;cursor:pointer;flex:none}
+.kef{display:flex;gap:6px;margin-top:6px}
+.kef input{min-width:0;background:var(--card2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:9px;font-size:15px}
+.kef input:first-child{flex:0 0 36%}.kef input:nth-child(2){flex:1}
+.ksecin{width:100%;background:transparent;border:0;border-bottom:1px dashed var(--line);color:var(--ink);font-weight:700;padding:4px 0 8px;font-size:15px}
+nav.tabs{width:min(370px,calc(100% - 28px))}
+nav.tabs a{min-width:0}
 </style>
 </head>
 <body>
@@ -339,6 +353,7 @@ nav.tabs .brand,nav.tabs .kbd{display:none}
   <a href="#/browse" data-t="browse"><i><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg></i><span hidden>Browse</span></a>
   <a href="#/ask" data-t="ask" class="ask"><i><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></i><span hidden>Ask</span></a>
   <a href="#/photo" data-t="photo"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></i><span hidden>Photo</span></a>
+  <a href="#/keys" data-t="keys"><i><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.7-8.7M17 6l2.5 2.5M14.5 8.5l2 2"/></svg></i><span hidden>Keys</span></a>
   <a href="#/more" data-t="more"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></i><span hidden>More</span></a>
   <div class="kbd">⌘K  Search<br>⌘N  Add document<br>Drop files anywhere to add</div>
 </nav>
