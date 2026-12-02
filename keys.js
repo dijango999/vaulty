@@ -232,6 +232,7 @@ function csvRows(text) {
 const excelDate = (n) => { const d = new Date(Math.round((n - 25569) * 86400000)); return String(d.getUTCMonth() + 1).padStart(2, '0') + '/' + String(d.getUTCFullYear()).slice(2); };
 /** A table → entries. With a header row: one entry per row. Without: falls back to reading it like notes. */
 export function parseTable(rows, sheetName = '') {
+  const raw = rows;
   rows = rows.filter((r) => r.some((c) => c));
   if (!rows.length) return [];
   const width = Math.max(...rows.map((r) => r.length));
@@ -239,8 +240,29 @@ export function parseTable(rows, sheetName = '') {
   const looksHeader = width >= 2 && head.filter((c) => c).length >= 2 && head.every((c) => !c || (/[a-z]/i.test(c) && c.length <= 40 && !/@|\d{4,}/.test(c)))
     && head.some((c) => /name|user|login|email|pass|pin|card|account|bank|site|url|website|service|title|number|iban/i.test(c));
   if (!looksHeader) {                                    // "Label | Value" sheets or free text → treat as notes
-    const lines = rows.map((r) => { const c = r.filter((x) => x); return c.length === 2 && !/:\s*$/.test(c[0]) ? `${c[0]} : ${c[1]}` : c.join('  '); });
-    return parseNotes(sheetName && !/^sheet\d*$/i.test(sheetName) ? [sheetName, ...lines] : lines);
+    const lines = raw.map((r) => { const c = r.filter((x) => x); if (!c.length) return SOFT; return c.length === 2 && !/:/.test(c[0]) && c[0].length <= 40 ? `${c[0]} : ${c[1]}` : c.join('  '); });
+    const firstLine = lines.find((l) => l !== SOFT) || '';
+    const named = sheetName && !/^sheet\d*$/i.test(sheetName) && /^[^:]{1,40}:/.test(firstLine);
+    return parseNotes(named ? [sheetName, ...lines] : lines);
+  }
+  // Vaulty's own tidy layout: Name | Type | Section | Field | Value | Hidden  (one row per detail)
+  const H = (re) => head.findIndex((c) => re.test(c || ''));
+  const cN = H(/^name$/i), cF = H(/^(field|label|detail)$/i), cV = H(/^value$/i);
+  if (cN >= 0 && cF >= 0 && cV >= 0) {
+    const cT = H(/^type$/i), cS = H(/^section$/i), cH = H(/^(hidden|secret)$/i);
+    const map = new Map();
+    for (const r of rows.slice(1)) {
+      const name = (r[cN] || '').trim(), label = (r[cF] || '').trim(), value = (r[cV] || '').trim();
+      if (!name || (!label && !value)) continue;
+      let e = map.get(name);
+      if (!e) { e = { id: id(), title: name, sections: [], updated: new Date().toISOString(), kind: ({ bank: 'bank', card: 'card', login: 'login', note: 'note' })[(r[cT] || '').toLowerCase().trim()] }; map.set(name, e); }
+      const sn = cS >= 0 ? (r[cS] || '').trim() : '';
+      let sec = e.sections.find((x) => x.name === sn); if (!sec) { sec = { name: sn, fields: [] }; e.sections.push(sec); }
+      const f = field(label || 'Note', value);
+      if (cH >= 0 && r[cH]) f.secret = /^(y|yes|true|1|hidden)$/i.test(String(r[cH]).trim());
+      sec.fields.push(f);
+    }
+    return [...map.values()].map((e) => ({ ...e, kind: e.kind || kindOf(e) }));
   }
   const titleCol = (() => { const pref = [/^(name|title|service|bank|account name|website|site)$/i, /name|title|bank|service|site|website|url/i]; for (const p of pref) { const i = head.findIndex((c) => p.test(c)); if (i >= 0) return i; } return 0; })();
   const out = [];
@@ -263,7 +285,7 @@ export function parseTable(rows, sheetName = '') {
 /** Any supported file → entries. */
 export async function readFile(file) {
   const n = file.name.toLowerCase();
-  if (/\.xlsx$|\.xlsm$/.test(n)) return (await xlsxSheets(file)).flatMap((sh) => parseTable(sh.rows, sh.name));
+  if (/\.xlsx$|\.xlsm$/.test(n)) return (await xlsxSheets(file)).flatMap((sh) => parseTable(sh.rows, sh.name).map((e) => (/\b(old|archive|previous|backup)\b/i.test(sh.name) ? { ...e, old: sh.name } : e)));
   if (/\.xls$/.test(n)) throw new Error('This is an old Excel file (.xls). In Excel choose File › Save As › .xlsx, then import that.');
   if (/\.numbers$/.test(n)) throw new Error('Numbers files can\'t be read – in Numbers choose File › Export To › Excel, then import that.');
   if (/\.(csv|tsv)$/.test(n)) return parseTable(csvRows(await file.text()));
@@ -275,7 +297,7 @@ export async function fileLines(file) {
   return (/\.rtf$/i.test(file.name) || t.startsWith('{\\rtf') ? rtfToText(t) : t).split(/\r?\n/);
 }
 
-const SUBHEAD = /^(atm|debit card|credit ?card.*|.*credit ?card \(.*\)|online( banking| login.*| & mobile.*)?|mobile( app| banking)?|rewards|security|new|login details.*|card details|net ?banking|internet banking)\s*\d*\s*:?$/i;
+const SUBHEAD = /^(atm|debit card|credit ?card[^:\d]*|[^:\d]*credit ?card \([^:\d]*\)|online( banking| login[^:\d]*| & mobile[^:\d]*)?|mobile( app| banking)?|rewards|security|new|login details[^:\d]*|card details|net ?banking|internet banking)\s*\d*\s*:?$/i;
 const SECRET = /pas+w|pass|pin\b|^pin|pw\b|\bps\b|cvv|cwv|cvc|sww|security|secret|tin\b|answer|^q\s?\d|\?|phrase|identification number|icon|passcode|otp/i;
 const NOT_SECRET = /routing|swift|branch|ifsc|iban|account|customer|cif|limit|statement|received|valid|exp/i;
 const isEmail = (s) => /^[\w.+-]+@[\w-]+\.[\w.]+$/.test(s.trim());
@@ -283,7 +305,8 @@ const isEmail = (s) => /^[\w.+-]+@[\w-]+\.[\w.]+$/.test(s.trim());
 function parseField(line) {
   const l = line.trim();
   let m = l.match(/^([A-Za-z][^:;]{0,45}?)\s*[:;]\s*(.+)$/);              // Label : value
-  if (!m) m = l.match(/^(user ?name|username|usename|user id|user|email|password|pasword|pin|passcode)\s+(\S+)$/i); // Username abc
+  if (!m) m = l.match(/^(user ?name|username|usename|user id|user|email|password|pasword|pin|mpin|passcode|exp|expiry|valid|cvv|cvc)\s+(\S+)$/i); // Username abc
+  if (!m) m = l.match(/^(name|branch|exp|expiry|valid thru|valid)\s+(.+)$/i); // Name Shaheer V · Branch Calicut
   if (!m) m = l.match(/^(Q\s?\d[^?]{0,60}\?)\s*(.+)$/i);                 // Q1 Fav. city?  dubai
   if (!m) m = l.match(/^([A-Za-z][A-Za-z .()/&-]{1,30}?)\s{2,}(\S.*)$/);  // User id      P1234
   if (!m) m = l.match(/^([A-Za-z][A-Za-z ()/&-]{1,30}?)\.\s+(\S.*)$/);   // Aster ID. 1234
@@ -315,41 +338,61 @@ function kindOf(e) {
 }
 const id = () => Math.random().toString(36).slice(2, 10);
 
-/** Turn lines of notes into entries: blocks split by ----- lines; first line = title; lines like "ATM" = sub-sections. */
+export const SOFT = '\u0000soft';
+const pwLike = (t) => !/\s/.test(t) && t.length >= 4 && t.length <= 40 && /[\d\W]/.test(t) && /[a-z]/i.test(t);
+/** Turn lines of notes into entries.
+ *  "-----" lines split entries. Blank spreadsheet rows (SOFT) split too, but a block that starts with a detail line
+ *  ("Debit Card No : …") or a sub-heading ("Online Banking") is added to the entry above as a new section. */
 export function parseNotes(lines) {
-  const blocks = []; let cur = [];
+  const blocks = []; let cur = { soft: false, lines: [] };
+  const push = (soft) => { if (cur.lines.length) blocks.push(cur); cur = { soft, lines: [] }; };
   for (const raw of lines) {
-    const l = raw.replace(/ /g, ' ').trimEnd();
-    if (/^\s*[-_=*~.]{5,}\s*$/.test(l)) { if (cur.length) blocks.push(cur); cur = []; continue; }
-    if (l.trim()) cur.push(l);
+    if (raw === SOFT) { push(true); continue; }
+    const l = String(raw).replace(/ /g, ' ').trimEnd();
+    if (/^\s*[-_=*~.]{5,}\s*$/.test(l)) { push(false); continue; }
+    if (l.trim()) cur.lines.push(l);
   }
-  if (cur.length) blocks.push(cur);
+  push(false);
   const out = [];
+  let e = null, sec = null, lastLabel = '';
+  const start = (title) => { e = { id: id(), title: title.replace(/\s*:\s*$/, '').trim(), sections: [], updated: new Date().toISOString() }; sec = { name: '', fields: [] }; e.sections.push(sec); out.push(e); lastLabel = ''; };
+  const newSec = (name) => { sec = { name: name.replace(/\s*\d*\s*:?\s*$/, ''), fields: [] }; e.sections.push(sec); lastLabel = ''; };
   for (const b of blocks) {
-    let e = null, sec = null, lastLabel = '';
-    const start = (title) => { e = { id: id(), title: title.replace(/\s*:\s*$/, '').trim(), sections: [], updated: new Date().toISOString() }; sec = { name: '', fields: [] }; e.sections.push(sec); out.push(e); lastLabel = ''; };
-    for (const line of b) {
+    const first = b.lines[0].trim(), f0 = parseField(first);
+    const cardStart = f0 && (f0.kind === 'card' || /^(nre |nro |prepaid )?(debit |credit )?card\b/i.test(f0.label));
+    if (b.soft && e && (SUBHEAD.test(first) || cardStart)) {
+      if (!SUBHEAD.test(first)) newSec(f0.kind === 'card' || /card/i.test(f0.label) ? f0.label.replace(/\s*(no|number|nom)\.?$/i, '') : '');
+    } else e = null;
+    for (const line of b.lines) {
       const t = line.trim();
+      if (/^column\d+$/i.test(t)) continue;
       const f = parseField(t);
       if (!e) {
-        if (f) { start(f.label.replace(/\s*(password|pw|pin)$/i, '') || f.label); sec.fields.push(f); lastLabel = f.label; continue; }
+        if (f) { start(f.label.replace(/\s*(password|pw|pin)$/i, '') || f.label); if (e.title === f.label) f.label = 'Note'; sec.fields.push(f); lastLabel = f.label; continue; }
         start(t); continue;
       }
-      if (f) { sec.fields.push(f); lastLabel = f.label; continue; }
+      if (f) {
+        if (f.kind === 'card' && sec.fields.some((x) => x.kind === 'card')) newSec(/card/i.test(f.label) ? f.label.replace(/\s*(no|number|nom)\.?$/i, '') : 'Card');
+        sec.fields.push(f); lastLabel = f.label; continue;
+      }
+      if (SUBHEAD.test(t)) { newSec(t); continue; }
       if (isEmail(t)) { sec.fields.push({ label: 'Email', value: t, kind: 'email' }); lastLabel = 'Email'; continue; }
-      if (SUBHEAD.test(t)) { sec = { name: t.replace(/\s*\d*\s*:?\s*$/, ''), fields: [] }; e.sections.push(sec); lastLabel = ''; continue; }
-      if (/^(email|username|user|login|user id)$/i.test(lastLabel) && !/\s/.test(t)) { sec.fields.push({ label: 'Password', value: t, secret: true }); lastLabel = 'Password'; continue; }
+      const dg = t.replace(/[\s-]/g, '');
+      if (/^\d{15,19}$/.test(dg)) { sec.fields.push({ label: 'Card number', value: t, secret: true, kind: 'card' }); lastLabel = 'Card number'; continue; }
+      if (/^(email|username|user|login|user id|user name)$/i.test(lastLabel) && !/\s/.test(t)) { sec.fields.push({ label: 'Password', value: t, secret: true }); lastLabel = 'Password'; continue; }
       const hasFields = e.sections.some((s) => s.fields.length);
-      if (hasFields && t.length <= 40 && !/\d{4,}/.test(t)) { start(t); continue; }   // a new heading = a new entry
       if (!hasFields && e.title.length <= 2) { e.title = t.replace(/\s*:\s*$/, ''); continue; }
-      if (!hasFields && e.sections.length === 1 && t.length <= 40) { sec = { name: t, fields: [] }; e.sections.push(sec); continue; }
+      if (!hasFields && !/\s/.test(t)) { sec.fields.push({ label: 'Username', value: t }); lastLabel = 'Username'; continue; }
+      if (pwLike(t)) { sec.fields.push({ label: lastLabel === 'Card number' ? 'Code' : 'Password', value: t, secret: true }); lastLabel = 'Password'; continue; }
+      if (!b.soft && hasFields && t.length <= 40 && !/\d{4,}/.test(t)) { start(t); continue; }
+      if (!hasFields && e.sections.length === 1 && t.length <= 40 && !/\d/.test(t)) { newSec(t); continue; }
       sec.fields.push({ label: 'Note', value: t });
     }
   }
-  for (const e of out) {
-    e.sections = e.sections.filter((s) => s.fields.length);
-    for (const s of e.sections) if (/security|question/i.test(s.name)) s.fields.forEach((f) => (f.secret = true));
-    e.kind = kindOf(e);
+  for (const x of out) {
+    x.sections = x.sections.filter((s) => s.fields.length);
+    for (const s of x.sections) if (/security|question/i.test(s.name)) s.fields.forEach((f) => (f.secret = true));
+    x.kind = kindOf(x);
   }
-  return out.filter((e) => e.sections.length);
+  return out.filter((x) => x.sections.length);
 }

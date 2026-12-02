@@ -2529,19 +2529,20 @@ function editKey(eid) {
 }
 
 function importKeys() {
-  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.docx,.xlsx,.xlsm,.xls,.csv,.tsv,.txt,.rtf,.md,.numbers,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const inp = document.createElement('input'); inp.type = 'file'; // no accept filter: iPhone greys out some Excel files when one is set – checked after picking
   inp.onchange = async () => {
     const file = inp.files[0]; if (!file) return;
     let found;
+    if (!/\.(docx|xlsx|xlsm|xls|csv|tsv|txt|rtf|md|numbers)$/i.test(file.name)) return toast('Pick a Word (.docx), Excel (.xlsx), CSV or text file');
     try { found = await K.readFile(file); } catch (e) { return toast('Could not read that file: ' + e.message); }
     if (!found.length) return toast('No details found in that file');
     const existing = new Set(K.entries().map((e) => e.title.toLowerCase()));
     const s = sheet(`<h2 style="margin-top:0">Found ${found.length} entries</h2><p class="small muted" style="margin-top:-6px">Read on this device from “${esc(file.name)}”. Untick anything you don't want. You can edit any of them later.</p>
-      <div class="list" style="max-height:46dvh;overflow:auto">${found.map((e, i) => `<label class="folder" style="cursor:pointer"><input type="checkbox" data-i="${i}" ${existing.has(e.title.toLowerCase()) ? '' : 'checked'}><span style="font-size:22px">${KICON[e.kind]}</span><div class="grow"><b>${esc(e.title)}</b><div class="small muted">${e.sections.reduce((n, x) => n + x.fields.length, 0)} details${existing.has(e.title.toLowerCase()) ? ' · already saved' : ''}</div></div></label>`).join('')}</div>
+      <div class="list" style="max-height:46dvh;overflow:auto">${found.map((e, i) => `<label class="folder" style="cursor:pointer"><input type="checkbox" data-i="${i}" ${existing.has(e.title.toLowerCase()) || e.old ? '' : 'checked'}><span style="font-size:22px">${KICON[e.kind]}</span><div class="grow"><b>${esc(e.title)}</b><div class="small muted">${e.sections.reduce((n, x) => n + x.fields.length, 0)} details${existing.has(e.title.toLowerCase()) ? ' · already saved' : ''}${e.old ? ` · from “${esc(e.old)}” sheet` : ''}</div></div></label>`).join('')}</div>
       <button class="btn block" id="kImpGo" style="margin-top:12px">Lock & save</button>`);
     s.classList.add('keys');
     $('#kImpGo', s).onclick = async () => {
-      const pick = [...s.querySelectorAll('[data-i]')].filter((c) => c.checked).map((c) => found[+c.dataset.i]);
+      const pick = [...s.querySelectorAll('[data-i]')].filter((c) => c.checked).map((c) => { const { old, ...e } = found[+c.dataset.i]; return e; });
       try { await K.saveEntries(OD, [...K.entries(), ...pick]); } catch (e) { return toast(e.message); }
       s.close(); toast(`🔒 ${pick.length} saved`); keysList(); afterKeysImport(file.name);
     };
