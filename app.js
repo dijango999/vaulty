@@ -25,7 +25,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 41;
+const APP_BUILD = 42;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -2522,8 +2522,8 @@ function editKey(eid) {
     s.querySelector('.kedit').innerHTML = `<div class="field"><label>Name</label><input data-t value="${esc(e.title)}" placeholder="e.g. Emirates NBD, Gmail"></div>
       <div class="field"><label>Type</label><select data-kind>${[['bank', '🏦 Bank'], ['card', '💳 Card'], ['login', '🔐 Login'], ['note', '📝 Note']].map(([k, l]) => `<option value="${k}" ${e.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       ${e.sections.map((sec, si) => `<div class="card" style="padding:12px;margin:10px 0"><input class="ksecin" data-sn="${si}" value="${esc(sec.name)}" placeholder="Section (optional) – e.g. Credit card, Online banking">
-        ${sec.fields.map((f, fi) => `<div class="kef"><input data-fl="${si}.${fi}" value="${esc(f.label)}" placeholder="Label"><input data-fv="${si}.${fi}" value="${esc(f.value)}" placeholder="Value" type="${f.secret ? 'password' : 'text'}" autocomplete="off">
-          <button class="kbtn" data-fs="${si}.${fi}" title="${f.secret ? 'Hidden' : 'Visible'}">${f.secret ? '🔒' : '🔓'}</button><button class="kbtn" data-fd="${si}.${fi}" title="Remove">✕</button></div>`).join('')}
+        ${sec.fields.map((f, fi) => `<div class="kef"><input data-fl="${si}.${fi}" value="${esc(f.label)}" placeholder="Label"><input data-fv="${si}.${fi}" value="${esc(f.value)}" placeholder="Value" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-bwignore data-1p-ignore data-lpignore="true">
+          ${LS.get('keysHide', false) ? `<button class="kbtn" data-fs="${si}.${fi}" title="${f.secret ? 'Hidden until tapped – tap to always show' : 'Always shown – tap to hide until tapped'}">${f.secret ? '🙈' : '👁'}</button>` : ''}<button class="kbtn" data-fd="${si}.${fi}" title="Remove">✕</button></div>`).join('')}
         <button class="pill" data-fa="${si}" style="margin-top:6px">＋ Field</button></div>`).join('')}
       <button class="pill" id="kSecAdd">＋ Section</button>`;
     const at = (v) => v.split('.').map(Number);
