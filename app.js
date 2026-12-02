@@ -25,7 +25,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 40;
+const APP_BUILD = 41;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -2320,8 +2320,8 @@ function keysSetup() {
   app.innerHTML = `<div class="hero" style="padding-top:30px"><div style="font-size:54px">🔑</div><h1>Passwords & Cards</h1>
     <p class="muted">Bank details, card numbers, PINs and logins – locked with your master password, opened with ${K.bioName()}.</p></div>
     <div class="card">
-      <div class="field"><label>Create a master password</label><input id="mp1" type="password" autocomplete="new-password" placeholder="At least 8 characters"></div>
-      <div class="field"><label>Type it again</label><input id="mp2" type="password" autocomplete="new-password"></div>
+      <div class="field"><label>Create a master password</label><input id="mp1" type="text" data-mask class="masked" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-bwignore data-1p-ignore data-lpignore="true" placeholder="At least 8 characters"></div>
+      <div class="field"><label>Type it again</label><input id="mp2" type="text" data-mask class="masked" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-bwignore data-1p-ignore data-lpignore="true"></div>
       <div class="note small" style="margin:10px 0">You type it once on each device to turn on ${K.bioName()} – after that ${K.bioName()} opens Keys. ⚠️ Write it down safely: <b>if it's forgotten, only your recovery code can open Keys</b>.</div>
       <button class="btn block" id="mpGo">Create & lock</button>
     </div>
@@ -2342,11 +2342,11 @@ function keysSetup() {
 
 /** Add a 👁 show/hide button to password boxes so you can check what you typed. */
 function addEyes(root = app) {
-  root.querySelectorAll('input[type=password]:not([data-eyed])').forEach((inp) => {
+  root.querySelectorAll('input[data-mask]:not([data-eyed])').forEach((inp) => {
     inp.dataset.eyed = '1';
     const w = document.createElement('div'); w.className = 'pwwrap'; inp.parentNode.insertBefore(w, inp); w.appendChild(inp);
     const b = document.createElement('button'); b.type = 'button'; b.className = 'pweye'; b.textContent = '👁'; b.title = 'Show password';
-    b.onclick = () => { const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; b.textContent = show ? '🙈' : '👁'; b.title = show ? 'Hide password' : 'Show password'; inp.focus(); };
+    b.onclick = () => { const show = inp.classList.contains('masked'); inp.classList.toggle('masked', !show); b.textContent = show ? '🙈' : '👁'; b.title = show ? 'Hide password' : 'Show password'; inp.focus(); };
     w.appendChild(b);
   });
 }
@@ -2404,7 +2404,7 @@ async function keysUnlock() {
   app.innerHTML = `<div class="hero" style="padding-top:50px"><div style="font-size:54px">🔒</div><h1>Keys are locked</h1><p class="muted">${quick ? `Use ${K.bioName()}` : 'Enter your master password'}</p></div>
     ${quick ? `<button class="btn block" id="bioB" style="height:58px;font-size:17px">${K.bioName() === 'Face ID' ? '🙂' : '👆'} Unlock with ${K.bioName()}</button>
       <button class="btn ghost block" id="usePw" style="margin-top:10px">Use master password</button>` : ''}
-    <form class="card" id="ulF" autocomplete="off" ${quick ? 'hidden' : ''} style="margin-top:12px"><div class="field"><input id="mp" type="password" autocomplete="current-password" placeholder="Master password"></div>
+    <form class="card" id="ulF" autocomplete="off" ${quick ? 'hidden' : ''} style="margin-top:12px"><div class="field"><input id="mp" type="text" data-mask class="masked" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-bwignore data-1p-ignore data-lpignore="true" placeholder="Master password"></div>
     <button class="btn block" id="ulB">Unlock</button></form>
     <button class="pill" id="forgot" style="display:block;margin:14px auto 0">Forgot password? Use recovery code</button>
     <p class="small muted" style="text-align:center">Locks again after 5 minutes, or when you leave the app.</p>`;
