@@ -25,7 +25,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 47;
+const APP_BUILD = 48;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -2645,6 +2645,20 @@ function afterKeysImport(fileName) {
   s.querySelector('[data-x]').onclick = () => s.close();
   const rm = s.querySelector('#kRm'); if (rm) rm.onclick = async () => { if (await deleteDocs(plain)) s.close(); };
 }
+
+// auto-update: when the app comes back on screen, load a newer build straight away
+async function checkForUpdate() {
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    const { build } = await r.json();
+    if (build > APP_BUILD && !document.querySelector('.sheet-bg') && !document.querySelector('input:focus,textarea:focus')) {
+      (await navigator.serviceWorker?.getRegistration())?.update().catch(() => {});
+      location.reload();
+    }
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+setTimeout(checkForUpdate, 4000);
 
 // desktop keyboard shortcuts
 addEventListener('keydown', (e) => {
