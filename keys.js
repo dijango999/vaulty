@@ -3,7 +3,13 @@
 // before it is saved to OneDrive (Apps/Vaulty/keys.vault). Nobody – not Microsoft, not GitHub, not the AI – can read it
 // without the master password. It is never sent to the AI and never shown in search.
 
-const FILE = 'keys.vault';
+let FILE = 'keys.vault', DEV = 'device';
+/** Each person has their own completely separate Keys file, password and Face ID. */
+export function setProfile(id, isOwner) {
+  const f = isOwner || !id ? 'keys.vault' : `keys-${String(id).replace(/[^\w-]/g, '')}.vault`;
+  if (f === FILE) return;
+  lock(); S.file = undefined; FILE = f; DEV = isOwner || !id ? 'device' : `device-${id}`;
+}
 const ITER = 600000;
 const te = new TextEncoder(), td = new TextDecoder();
 const b64 = (u8) => btoa(String.fromCharCode(...new Uint8Array(u8)));
@@ -158,7 +164,7 @@ const idbGet = (k) => idb('readonly', (st) => st.get(k));
 const idbSet = (k, v) => idb('readwrite', (st) => st.put(v, k));
 const idbDel = (k) => idb('readwrite', (st) => st.delete(k));
 export const hasRaw = () => !!S.dkRaw;
-export async function quickAvailable() { try { return !!(await idbGet('device')); } catch { return false; } }
+export async function quickAvailable() { try { return !!(await idbGet(DEV)); } catch { return false; } }
 /** Turn on Face ID for this device. Needs the master password to have been used in this session. */
 export async function enableQuick() {
   if (!S.dkRaw) { const e = new Error('Enter your master password first'); e.name = 'NeedPw'; throw e; }
@@ -171,16 +177,16 @@ export async function enableQuick() {
     timeout: 120000,
   } });
   const key = await crypto.subtle.importKey('raw', S.dkRaw, 'AES-GCM', false, ['encrypt', 'decrypt']); // can never be read back out
-  await idbSet('device', { credId: b64u(new Uint8Array(c.rawId)), key, added: new Date().toISOString() });
+  await idbSet(DEV, { credId: b64u(new Uint8Array(c.rawId)), key, added: new Date().toISOString() });
 }
 export async function quickUnlock(OD) {
-  const d = await idbGet('device'); if (!d) throw new Error('Face ID is not on for this device');
+  const d = await idbGet(DEV); if (!d) throw new Error('Face ID is not on for this device');
   await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'preferred', timeout: 120000, allowCredentials: [{ type: 'public-key', id: unb64u(d.credId) }] } });
   await loadFile(OD);
-  let data; try { data = JSON.parse(td.decode(await open_(d.key, S.file))); } catch { await idbDel('device'); throw new Error('Keys changed – unlock once with your master password'); }
+  let data; try { data = JSON.parse(td.decode(await open_(d.key, S.file))); } catch { await idbDel(DEV); throw new Error('Keys changed – unlock once with your master password'); }
   S.dk = d.key; S.dkRaw = null; S.data = data; touch();
 }
-export async function disableQuick() { await idbDel('device'); }
+export async function disableQuick() { await idbDel(DEV); }
 
 // ---------------------------------------------------------------- recovery code (a second spare key you can email / print)
 const CODE_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
