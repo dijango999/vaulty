@@ -24,14 +24,20 @@ async function decrypt(key, file) {
 }
 
 // ---------------------------------------------------------------- session (in memory only)
-const S = { key: null, salt: null, iter: ITER, data: null, file: undefined, timer: null, hiddenAt: 0 };
-export const isUnlocked = () => !!S.key;
-export function lock() { S.key = null; S.data = null; clearTimeout(S.timer); }
+// v2 file: data is encrypted with a random data key; that key is "wrapped" (locked) separately by
+//   • your recovery password, and • each device's Face ID / Touch ID passkey (WebAuthn PRF).
+const S = { dk: null, dkRaw: null, data: null, file: undefined, timer: null, hiddenAt: 0 };
+export const isUnlocked = () => !!S.dk;
+export function lock() { S.dk = null; S.dkRaw = null; S.data = null; clearTimeout(S.timer); }
 function touch() { clearTimeout(S.timer); S.timer = setTimeout(() => { lock(); window.dispatchEvent(new Event('keys-locked')); }, 5 * 60 * 1000); }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') S.hiddenAt = Date.now();
-  else if (S.key && S.hiddenAt && Date.now() - S.hiddenAt > 60000) { lock(); window.dispatchEvent(new Event('keys-locked')); }
+  else if (S.dk && S.hiddenAt && Date.now() - S.hiddenAt > 60000) { lock(); window.dispatchEvent(new Event('keys-locked')); }
 });
+
+const aes = (raw, use = ['encrypt', 'decrypt']) => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, use);
+async function seal(key, bytes) { const iv = crypto.getRandomValues(new Uint8Array(12)); return { iv: b64(iv), ct: b64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes)) }; }
+async function open_(key, o) { return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, key, unb64(o.ct))); }
 
 async function loadFile(OD) {
   try {
@@ -41,32 +47,108 @@ async function loadFile(OD) {
   } catch (e) { if (e.status === 404) S.file = null; else throw e; }
   return S.file;
 }
-async function writeFile(OD) {
-  const f = await encrypt(S.key, S.salt, S.data, S.iter);
+async function writeFile(OD, wraps = S.file?.wraps || []) {
+  const body = await seal(S.dk, te.encode(JSON.stringify(S.data)));
+  const f = { v: 2, wraps, ...body, savedAt: new Date().toISOString() };
   await OD.upload(FILE, new Blob([JSON.stringify(f)], { type: 'application/json' }), { conflict: 'replace' });
   S.file = f;
 }
-export async function hasVault(OD) { if (S.file === undefined) await loadFile(OD); return !!S.file; }
-export async function create(OD, pw) {
-  S.salt = crypto.getRandomValues(new Uint8Array(16)); S.iter = ITER;
-  S.key = await deriveKey(pw, S.salt, S.iter);
-  S.data = { entries: [], created: new Date().toISOString() };
-  await writeFile(OD); touch();
+async function pwWrap(pw) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return { type: 'pw', salt: b64(salt), iter: ITER, ...(await seal(await deriveKey(pw, salt, ITER), S.dkRaw)) };
 }
+async function useDataKey(raw) { S.dkRaw = raw; S.dk = await aes(raw); }
+export async function hasVault(OD) { if (S.file === undefined) await loadFile(OD); return !!S.file; }
+export async function refresh(OD) { await loadFile(OD); return S.file; }
+
+export async function create(OD, pw) {
+  await useDataKey(crypto.getRandomValues(new Uint8Array(32)));
+  S.data = { entries: [], created: new Date().toISOString() };
+  await writeFile(OD, [await pwWrap(pw)]); touch();
+}
+/** Unlock with the recovery password. */
 export async function unlock(OD, pw) {
   await loadFile(OD);
   if (!S.file) throw new Error('No keys saved yet');
-  const salt = unb64(S.file.kdf.salt), iter = S.file.kdf.iter || ITER;
-  const key = await deriveKey(pw, salt, iter);
-  try { S.data = await decrypt(key, S.file); } catch { throw new Error('Wrong master password'); }
-  S.key = key; S.salt = salt; S.iter = iter; touch();
+  if (!S.file.v || S.file.v === 1) {                       // old format → upgrade
+    const key = await deriveKey(pw, unb64(S.file.kdf.salt), S.file.kdf.iter || ITER);
+    try { S.data = await decrypt(key, S.file); } catch { throw new Error('Wrong password'); }
+    await useDataKey(crypto.getRandomValues(new Uint8Array(32)));
+    await writeFile(OD, [await pwWrap(pw)]); touch(); return;
+  }
+  const w = S.file.wraps.find((x) => x.type === 'pw');
+  let raw; try { raw = await open_(await deriveKey(pw, unb64(w.salt), w.iter || ITER), w); } catch { throw new Error('Wrong password'); }
+  await useDataKey(raw);
+  S.data = JSON.parse(td.decode(await open_(S.dk, S.file))); touch();
 }
 export async function changePassword(OD, pw) {
-  S.salt = crypto.getRandomValues(new Uint8Array(16)); S.iter = ITER;
-  S.key = await deriveKey(pw, S.salt, S.iter); await writeFile(OD);
+  const wraps = (S.file.wraps || []).filter((x) => x.type !== 'pw');
+  await writeFile(OD, [await pwWrap(pw), ...wraps]);
 }
 export const entries = () => (S.data?.entries || []);
-export async function saveEntries(OD, list) { S.data.entries = list; touch(); await writeFile(OD); }
+export async function saveEntries(OD, list) { S.data.entries = list; touch(); await loadFile(OD).catch(() => {}); await writeFile(OD); }
+
+// ---------------------------------------------------------------- Face ID / Touch ID (passkey with PRF)
+const b64u = (u8) => b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (s) => unb64(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+export const bioName = () => (/iPhone|iPad/.test(navigator.userAgent) ? 'Face ID' : /Mac/.test(navigator.userAgent) ? 'Touch ID' : 'fingerprint / face');
+export async function bioAvailable() {
+  try { return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch { return false; }
+}
+export const passkeys = () => (S.file?.wraps || []).filter((w) => w.type === 'passkey');
+export const thisDeviceHasBio = () => { const id = LSget('keysCred'); return !!id && passkeys().some((w) => w.credId === id); };
+function LSget(k) { try { return JSON.parse(localStorage.getItem('vaulty.' + k)); } catch { return null; } }
+function LSset(k, v) { try { localStorage.setItem('vaulty.' + k, JSON.stringify(v)); } catch {} }
+async function prfKey(out) {
+  const base = await crypto.subtle.importKey('raw', out, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: te.encode('vaulty-keys-v2') }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function prfGet(creds) {
+  const evalByCredential = {}; for (const w of creds) evalByCredential[w.credId] = { first: unb64(w.prfSalt) };
+  const a = await navigator.credentials.get({ publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'required', timeout: 60000,
+    allowCredentials: creds.map((w) => ({ type: 'public-key', id: unb64u(w.credId) })),
+    extensions: { prf: { evalByCredential } },
+  } });
+  const out = a.getClientExtensionResults()?.prf?.results?.first;
+  if (!out) throw new Error(`${bioName()} worked, but this browser can't unlock with it yet – use Safari, or your recovery password`);
+  return { credId: b64u(new Uint8Array(a.rawId)), out: new Uint8Array(out) };
+}
+/** Turn on Face ID / Touch ID for this device (must be unlocked). */
+export async function addBio(OD) {
+  if (!S.dk) throw new Error('Unlock first');
+  const prfSalt = crypto.getRandomValues(new Uint8Array(32));
+  const dev = /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) ? 'iPad' : /Mac/.test(navigator.userAgent) ? 'Mac' : 'Device';
+  const c = await navigator.credentials.create({ publicKey: {
+    rp: { name: 'Vaulty Keys', id: location.hostname },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Vaulty Keys', displayName: 'Vaulty Keys' },
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
+    timeout: 60000, extensions: { prf: { eval: { first: prfSalt } } },
+  } });
+  const credId = b64u(new Uint8Array(c.rawId));
+  const ext = c.getClientExtensionResults()?.prf;
+  if (ext && ext.enabled === false) throw new Error(`This browser can't use ${bioName()} for encryption – try Safari`);
+  let out = ext?.results?.first ? new Uint8Array(ext.results.first) : null;
+  if (!out) out = (await prfGet([{ credId, prfSalt: b64(prfSalt) }])).out;
+  const w = { type: 'passkey', credId, prfSalt: b64(prfSalt), device: dev, added: new Date().toISOString(), ...(await seal(await prfKey(out), S.dkRaw)) };
+  await loadFile(OD).catch(() => {});
+  await writeFile(OD, [...(S.file.wraps || []).filter((x) => x.credId !== credId), w]);
+  LSset('keysCred', credId);
+}
+/** Unlock with Face ID / Touch ID (phone passcode works as fallback). */
+export async function unlockBio(OD) {
+  await loadFile(OD);
+  const creds = passkeys(); if (!creds.length) throw new Error(`${bioName()} isn't set up yet`);
+  const { credId, out } = await prfGet(creds);
+  const w = creds.find((x) => x.credId === credId); if (!w) throw new Error('Unknown passkey');
+  let raw; try { raw = await open_(await prfKey(out), w); } catch { throw new Error(`${bioName()} key doesn't match – use your recovery password`); }
+  await useDataKey(raw);
+  S.data = JSON.parse(td.decode(await open_(S.dk, S.file))); touch();
+  LSset('keysCred', credId);
+}
+export async function removeBio(OD, credId) { await writeFile(OD, (S.file.wraps || []).filter((x) => x.credId !== credId)); }
 
 // ---------------------------------------------------------------- reading your existing notes (.docx / .txt / .rtf) on the device
 async function docxLines(file) {

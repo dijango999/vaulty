@@ -2317,12 +2317,12 @@ route('keys', async () => {
 
 function keysSetup() {
   app.innerHTML = `<div class="hero" style="padding-top:30px"><div style="font-size:54px">🔑</div><h1>Passwords & Cards</h1>
-    <p class="muted">Bank details, card numbers, PINs and logins – locked with a <b>master password</b> only you know.</p></div>
+    <p class="muted">Bank details, card numbers, PINs and logins – opened with <b>${K.bioName()}</b> or your phone passcode – only you.</p></div>
     <div class="card">
-      <div class="field"><label>Create master password</label><input id="mp1" type="password" autocomplete="new-password" placeholder="At least 8 characters"></div>
+      <div class="field"><label>Create a recovery password</label><input id="mp1" type="password" autocomplete="new-password" placeholder="At least 8 characters"></div>
       <div class="field"><label>Type it again</label><input id="mp2" type="password" autocomplete="new-password"></div>
-      <div class="note small" style="margin:10px 0">⚠️ Write it down somewhere safe. <b>If you forget it, nobody can recover your keys</b> – not Vaulty, not Microsoft. Don't reuse a password that's inside these notes.</div>
-      <button class="btn block" id="mpGo">Create & lock my keys</button>
+      <div class="note small" style="margin:10px 0">Day to day you'll open Keys with <b>${K.bioName()}</b> (or your phone passcode). This password is only the spare key – for a new phone or if ${K.bioName()} stops working. ⚠️ Write it down somewhere safe: <b>if you lose both, nobody can recover your keys</b>.</div>
+      <button class="btn block" id="mpGo">Next: turn on ${K.bioName()}</button>
     </div>
     <p class="small muted" style="text-align:center">🔒 Encrypted on this device (AES-256) before it is saved to OneDrive › Apps › Vaulty. Never sent to the AI, never in search.</p>`;
   $('#mpGo').onclick = async () => {
@@ -2330,20 +2330,31 @@ function keysSetup() {
     if (a.length < 8) return toast('Use at least 8 characters');
     if (a !== b) return toast('The two passwords are different');
     $('#mpGo').disabled = true; $('#mpGo').textContent = 'Locking…';
-    try { await K.create(OD, a); toast('🔑 Keys created'); render(); } catch (e) { toast(e.message); $('#mpGo').disabled = false; $('#mpGo').textContent = 'Create & lock my keys'; }
+    try { await K.create(OD, a); } catch (e) { toast(e.message); $('#mpGo').disabled = false; $('#mpGo').textContent = 'Try again'; return; }
+    try { if (await K.bioAvailable()) { await K.addBio(OD); toast(`🔑 Keys created – ${K.bioName()} is on`); } else toast('🔑 Keys created'); } catch (e) { toast(`Keys created. ${K.bioName()} not turned on: ${e.message}`, 5000); }
+    render();
   };
 }
 
-function keysUnlock() {
-  app.innerHTML = `<div class="hero" style="padding-top:60px"><div style="font-size:54px">🔒</div><h1>Keys are locked</h1><p class="muted">Enter your master password</p></div>
-    <form class="card" id="ulF" autocomplete="off"><div class="field"><input id="mp" type="password" autocomplete="current-password" placeholder="Master password" autofocus></div>
+async function keysUnlock() {
+  const bio = K.passkeys().length && await K.bioAvailable();
+  app.innerHTML = `<div class="hero" style="padding-top:50px"><div style="font-size:54px">🔒</div><h1>Keys are locked</h1><p class="muted">${bio ? `Use ${K.bioName()} or your phone passcode` : 'Enter your recovery password'}</p></div>
+    ${bio ? `<button class="btn block" id="bioB" style="height:58px;font-size:17px">${K.bioName() === 'Face ID' ? '🙂' : '👆'} Unlock with ${K.bioName()}</button>
+      <button class="btn ghost block" id="usePw" style="margin-top:10px">Use recovery password</button>` : ''}
+    <form class="card" id="ulF" autocomplete="off" ${bio ? 'hidden' : ''} style="margin-top:12px"><div class="field"><input id="mp" type="password" autocomplete="current-password" placeholder="Recovery password"></div>
     <button class="btn block" id="ulB">Unlock</button></form>
     <p class="small muted" style="text-align:center">Locks again after 5 minutes, or when you leave the app.</p>`;
+  const bioGo = async () => {
+    const b = $('#bioB'); b.disabled = true;
+    try { await K.unlockBio(OD); render(); }
+    catch (err) { b.disabled = false; if (err.name !== 'NotAllowedError' && err.name !== 'AbortError') toast(err.message, 4500); }
+  };
+  if (bio) { $('#bioB').onclick = bioGo; $('#usePw').onclick = () => { $('#ulF').hidden = false; $('#usePw').hidden = true; $('#mp').focus(); }; }
   $('#ulF').onsubmit = async (e) => {
     e.preventDefault(); const b = $('#ulB'); b.disabled = true; b.textContent = 'Unlocking…';
     try { await K.unlock(OD, $('#mp').value); render(); } catch (err) { toast(err.message); b.disabled = false; b.textContent = 'Unlock'; $('#mp').select(); }
   };
-  setTimeout(() => $('#mp')?.focus(), 100);
+  if (!bio) setTimeout(() => $('#mp')?.focus(), 100);
 }
 
 function keysList() {
@@ -2356,6 +2367,7 @@ function keysList() {
   const sub = (e) => { const u = e.sections.flatMap((s) => s.fields).find((f) => !f.secret && /user|email|login|customer id/i.test(f.label)); return u ? u.value : e.sections.map((s) => s.name).filter(Boolean).join(' · ') || `${e.sections.reduce((n, s) => n + s.fields.length, 0)} items`; };
   app.innerHTML = `<div class="top"><div class="grow"><h1 style="margin:0">Keys</h1><div class="small muted">${all.length} saved · 🔒 encrypted</div></div>
       <button class="iconbtn" id="kAdd" title="Add">＋</button><button class="iconbtn" id="kMenu" title="More">⋯</button><button class="iconbtn" id="kLock" title="Lock">🔒</button></div>
+    <div id="bioBan"></div>
     <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="kq" placeholder="Search banks, cards, apps…" value="${esc(keysFilter.q)}" autocomplete="off"></div>
     <div class="seg" style="margin:10px 0">${[['all', 'All'], ['bank', 'Banks'], ['login', 'Logins']].map(([k, l]) => `<button data-kk="${k}" class="${keysFilter.kind === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${!all.length ? `<div class="card" style="text-align:center"><div style="font-size:40px">📥</div><b>Bring in your notes</b><p class="small muted">Pick your Word / text file with bank and login details – Vaulty reads it on this device and locks everything.</p><button class="btn block" id="kImp">Import from a document</button><button class="btn ghost block" id="kAdd2" style="margin-top:8px">Add one manually</button></div>` : ''}
@@ -2365,22 +2377,27 @@ function keysList() {
   app.querySelectorAll('[data-kk]').forEach((b) => (b.onclick = () => { keysFilter.kind = b.dataset.kk; keysList(); }));
   app.querySelectorAll('[data-ke]').forEach((b) => (b.onclick = () => openKey(b.dataset.ke)));
   $('#kLock').onclick = () => { K.lock(); render(); };
+  if (!K.thisDeviceHasBio()) K.bioAvailable().then((ok) => { const ban = $('#bioBan'); if (!ok || !ban) return;
+    ban.innerHTML = `<button class="folder" id="bioOn" style="margin-bottom:10px;width:100%"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>Turn on ${K.bioName()} here</b><div class="small muted">Open Keys with ${K.bioName()} or your device passcode</div></div>›</button>`;
+    $('#bioOn').onclick = async () => { try { await K.addBio(OD); toast(`✅ ${K.bioName()} is on`); ban.innerHTML = ''; } catch (e) { if (e.name !== 'NotAllowedError') toast(e.message, 4500); } }; });
   $('#kAdd').onclick = () => editKey(null);
   if ($('#kAdd2')) $('#kAdd2').onclick = () => editKey(null);
   if ($('#kImp')) $('#kImp').onclick = importKeys;
   $('#kMenu').onclick = () => {
     const s = sheet(`<h2 style="margin-top:0">Keys</h2><div class="list">
       <button class="folder" id="m1"><span style="font-size:24px">📥</span><div class="grow"><b>Import from a document</b><div class="small muted">Word (.docx), text or RTF – read on this device</div></div>›</button>
-      <button class="folder" id="m2"><span style="font-size:24px">🔁</span><div class="grow"><b>Change master password</b></div>›</button>
+      <button class="folder" id="m4"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>${K.thisDeviceHasBio() ? `${K.bioName()} is on for this device` : `Turn on ${K.bioName()} on this device`}</b><div class="small muted">${K.passkeys().map((w) => w.device).join(', ') || 'No devices yet'}</div></div>›</button>
+      <button class="folder" id="m2"><span style="font-size:24px">🔁</span><div class="grow"><b>Change recovery password</b></div>›</button>
       <button class="folder" id="m3"><span style="font-size:24px">🔒</span><div class="grow"><b>Lock now</b></div>›</button></div>`);
     s.classList.add('keys');
     $('#m1', s).onclick = () => { s.close(); importKeys(); };
     $('#m3', s).onclick = () => { s.close(); K.lock(); render(); };
+    $('#m4', s).onclick = async () => { if (K.thisDeviceHasBio()) return toast(`${K.bioName()} already unlocks Keys here`); try { await K.addBio(OD); toast(`✅ ${K.bioName()} is on`); s.close(); keysList(); } catch (e) { if (e.name !== 'NotAllowedError') toast(e.message, 4500); } };
     $('#m2', s).onclick = async () => {
-      const a = prompt('New master password (at least 8 characters)'); if (!a) return;
+      const a = prompt('New recovery password (at least 8 characters)'); if (!a) return;
       if (a.length < 8) return toast('Use at least 8 characters');
-      if (prompt('Type the new master password again') !== a) return toast('They didn\'t match – nothing changed');
-      try { await K.changePassword(OD, a); toast('🔁 Master password changed'); s.close(); } catch (e) { toast(e.message); }
+      if (prompt('Type the new recovery password again') !== a) return toast('They didn\'t match – nothing changed');
+      try { await K.changePassword(OD, a); toast('🔁 Recovery password changed'); s.close(); } catch (e) { toast(e.message); }
     };
   };
 }
