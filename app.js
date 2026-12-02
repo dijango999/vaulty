@@ -25,6 +25,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
+const APP_BUILD = 40;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -2090,7 +2091,7 @@ route('more', async (sub) => {
    <h2>Appearance</h2><div class="seg" id="themeSeg"><button data-th="dark" class="${LS.get('theme', 'dark') === 'dark' ? 'on' : ''}">🌙 Dark</button><button data-th="light" class="${LS.get('theme') === 'light' ? 'on' : ''}">☀️ Light</button></div>
    <h2>Security</h2><div class="list">
      <button class="folder" id="pinB"><span style="font-size:24px">🔐</span><div class="grow"><b>${LS.get('pin') ? 'Change / remove PIN' : 'Set an app PIN'}</b><div class="small muted">Lock Vaulty when you leave it</div></div>›</button>
-     <button class="folder" id="upd"><span style="font-size:24px">⬆️</span><div class="grow"><b>Update the app</b><div class="small muted">Load the newest version of Vaulty</div></div>›</button>
+     <button class="folder" id="upd"><span style="font-size:24px">⬆️</span><div class="grow"><b>Update the app</b><div class="small muted">Load the newest version · this is build ${APP_BUILD}</div></div>›</button>
      <button class="folder" id="out"><span style="font-size:24px">🚪</span><div class="grow"><b>Sign out</b></div>›</button>
      <button class="folder" id="empty"><span style="font-size:24px">🧹</span><div class="grow"><b style="color:var(--red)">Empty Vaulty (start over)</b><div class="small muted">Delete everything in Apps › Vaulty – originals stay safe</div></div>›</button>
    </div>
@@ -2373,7 +2374,7 @@ function quickGuide() {
       try { await K.enableQuick(); s.close(); toast(`✅ ${K.bioName()} is on for this device`); done(true); if (location.hash.startsWith('#/keys') && K.isUnlocked()) keysList(); }
       catch (e) {
         b.disabled = false; b.textContent = 'Try again';
-        $('#qgErr', s).innerHTML = `<div class="note small" style="margin-bottom:10px">${e.name === 'NotAllowedError' ? 'It was cancelled. Tap Try again, then Continue and Face ID.' : esc(e.message)}</div>`;
+        $('#qgErr', s).innerHTML = `<div class="note small" style="margin-bottom:10px">${e.name === 'NotAllowedError' ? 'It was cancelled or blocked. Tap Try again, then Continue and Face ID.' : 'Didn\'t work.'}<br><span class="tiny muted">Details: ${esc(e.name)} – ${esc(e.message)}</span></div>`;
       }
     };
   });
@@ -2418,7 +2419,7 @@ async function keysUnlock() {
     } catch (e) { toast(e.message, 4000); }
   };
   if (quick) {
-    $('#bioB').onclick = async () => { const b = $('#bioB'); b.disabled = true; try { await K.quickUnlock(OD); render(); } catch (err) { b.disabled = false; if (err.name !== 'NotAllowedError' && err.name !== 'AbortError') toast(err.message, 4500); } };
+    $('#bioB').onclick = async () => { const b = $('#bioB'); b.disabled = true; try { await K.quickUnlock(OD); render(); } catch (err) { b.disabled = false; toast(`${K.bioName()} didn't open Keys (${err.name}: ${err.message})`, 7000); } };
     $('#usePw').onclick = () => { $('#ulF').hidden = false; $('#usePw').hidden = true; $('#mp').focus(); };
   }
   $('#ulF').onsubmit = async (e) => {
@@ -2465,6 +2466,7 @@ function keysList() {
       <button class="folder" id="m2"><span style="font-size:24px">🔁</span><div class="grow"><b>Change master password</b></div>›</button>
       <button class="folder" id="m6"><span style="font-size:24px">👁</span><div class="grow"><b>${LS.get('keysHide', false) ? 'Show passwords openly' : 'Hide passwords until tapped'}</b><div class="small muted">Now: ${LS.get('keysHide', false) ? 'hidden as •••• until you tap 👁' : 'shown openly once Keys is unlocked'}</div></div>›</button>
       <button class="folder" id="m3"><span style="font-size:24px">🔒</span><div class="grow"><b>Lock now</b></div>›</button>
+      <p class="tiny muted" style="text-align:center;margin:6px 0 0">Vaulty build ${APP_BUILD}</p>
       <button class="folder" id="m7"><span style="font-size:24px">🧹</span><div class="grow"><b style="color:var(--red)">Delete all entries</b><div class="small muted">Start Keys fresh – then import your tidy file again</div></div>›</button></div>`);
     s.classList.add('keys');
     $('#m1', s).onclick = () => { s.close(); importKeys(); };

@@ -93,9 +93,7 @@ export async function saveEntries(OD, list) { S.data.entries = list; touch(); aw
 const b64u = (u8) => b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64u = (s) => unb64(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
 export const bioName = () => (/iPhone|iPad/.test(navigator.userAgent) ? 'Face ID' : /Mac/.test(navigator.userAgent) ? 'Touch ID' : 'fingerprint / face');
-export async function bioAvailable() {
-  try { return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch { return false; }
-}
+export async function bioAvailable() { return !!(window.PublicKeyCredential && navigator.credentials?.create); }
 export const passkeys = () => (S.file?.wraps || []).filter((w) => w.type === 'passkey');
 export const thisDeviceHasBio = () => { const id = LSget('keysCred'); return !!id && passkeys().some((w) => w.credId === id); };
 function LSget(k) { try { return JSON.parse(localStorage.getItem('vaulty.' + k)); } catch { return null; } }
@@ -169,15 +167,15 @@ export async function enableQuick() {
     user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Vaulty Keys', displayName: 'Vaulty Keys' },
     challenge: crypto.getRandomValues(new Uint8Array(32)),
     pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-    authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
-    timeout: 60000,
+    authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' },   // any provider: Apple Passwords, Bitwarden, Google…
+    timeout: 120000,
   } });
   const key = await crypto.subtle.importKey('raw', S.dkRaw, 'AES-GCM', false, ['encrypt', 'decrypt']); // can never be read back out
   await idbSet('device', { credId: b64u(new Uint8Array(c.rawId)), key, added: new Date().toISOString() });
 }
 export async function quickUnlock(OD) {
   const d = await idbGet('device'); if (!d) throw new Error('Face ID is not on for this device');
-  await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'required', timeout: 60000, allowCredentials: [{ type: 'public-key', id: unb64u(d.credId) }] } });
+  await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'preferred', timeout: 120000, allowCredentials: [{ type: 'public-key', id: unb64u(d.credId) }] } });
   await loadFile(OD);
   let data; try { data = JSON.parse(td.decode(await open_(d.key, S.file))); } catch { await idbDel('device'); throw new Error('Keys changed – unlock once with your master password'); }
   S.dk = d.key; S.dkRaw = null; S.data = data; touch();
