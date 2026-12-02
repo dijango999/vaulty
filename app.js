@@ -8,6 +8,7 @@ import { FORMATS, convertForShare, canConvert, toPages, isEncryptedPdf, tryPdfPa
 import { pagesToPdf } from './scanner.js';
 import { readText, understand, stopReader } from './reader.js';
 import * as K from './keys.js';
+import { startIcons } from './icons.js';
 import { CATEGORIES, CAT, TYPES, classify, findDuplicates, markLatest, statusOf, daysLeft, SYNONYMS, RELATION_WORDS, normalize, niceTitle, numberSeries, propertyOf, duplicateGroups, detectPerson, detectCountry, COUNTRIES, COUNTRY_SEARCH } from './classify.js';
 
 // ---------------------------------------------------------------- helpers
@@ -25,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 50;
+const APP_BUILD = 51;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -2713,6 +2714,8 @@ async function checkForUpdate() {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 setTimeout(checkForUpdate, 4000);
+
+startIcons();
 
 // desktop keyboard shortcuts
 addEventListener('keydown', (e) => {
