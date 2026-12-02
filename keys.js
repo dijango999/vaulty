@@ -5,7 +5,8 @@
 
 let FILE = 'keys.vault', DEV = 'device';
 /** Each person has their own completely separate Keys file, password and Face ID. */
-export function setProfile(id, isOwner) {
+export function setProfile(id, isOwner) { return; /* one shared Keys for the family now */ }
+function setProfileOld(id, isOwner) {
   const f = isOwner || !id ? 'keys.vault' : `keys-${String(id).replace(/[^\w-]/g, '')}.vault`;
   if (f === FILE) return;
   lock(); S.file = undefined; FILE = f; DEV = isOwner || !id ? 'device' : `device-${id}`;
@@ -33,9 +34,26 @@ async function decrypt(key, file) {
 // v2 file: data is encrypted with a random data key; that key is "wrapped" (locked) separately by
 //   • your recovery password, and • each device's Face ID / Touch ID passkey (WebAuthn PRF).
 const S = { dk: null, dkRaw: null, data: null, file: undefined, timer: null, hiddenAt: 0 };
-export const isUnlocked = () => !!S.dk;
-export function lock() { S.dk = null; S.dkRaw = null; S.data = null; clearTimeout(S.timer); }
-function touch() { clearTimeout(S.timer); S.timer = setTimeout(() => { lock(); window.dispatchEvent(new Event('keys-locked')); }, 5 * 60 * 1000); }
+// ---- No-password mode (chosen by the family): everything lives in Apps/Vaulty/keys.json in your private OneDrive.
+let PLAIN = false;
+export const isUnlocked = () => PLAIN || !!S.dk;
+export function lock() { if (PLAIN) return; S.dk = null; S.dkRaw = null; S.data = null; clearTimeout(S.timer); }
+/** 'ok' = keys.json loaded · 'legacy' = only the old password-locked file exists (unlock once to move it) · 'new' = nothing yet */
+export async function openPlain(OD) {
+  try {
+    const it = await OD.itemByPath('keys.json');
+    const r = await fetch(it['@microsoft.graph.downloadUrl'], { cache: 'no-store' });
+    S.data = await r.json(); PLAIN = true; return 'ok';
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    if (S.dk && S.data) { await convertToPlain(OD); return 'ok'; }          // just unlocked the old file → move it
+    if (await hasVault(OD)) return 'legacy';
+    S.data = { entries: [] }; PLAIN = true; return 'new';
+  }
+}
+async function writePlain(OD) { await OD.upload('keys.json', new Blob([JSON.stringify({ ...S.data, savedAt: new Date().toISOString() })], { type: 'application/json' }), { conflict: 'replace' }); }
+export async function convertToPlain(OD) { PLAIN = true; clearTimeout(S.timer); S.dk = null; S.dkRaw = null; await writePlain(OD); }
+function touch() { if (PLAIN) return; clearTimeout(S.timer); S.timer = setTimeout(() => { lock(); window.dispatchEvent(new Event('keys-locked')); }, 5 * 60 * 1000); }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') S.hiddenAt = Date.now();
   else if (S.dk && S.hiddenAt && Date.now() - S.hiddenAt > 60000) { lock(); window.dispatchEvent(new Event('keys-locked')); }
@@ -93,7 +111,11 @@ export async function changePassword(OD, pw) {
   await writeFile(OD, [await pwWrap(pw), ...wraps]);
 }
 export const entries = () => (S.data?.entries || []);
-export async function saveEntries(OD, list) { S.data.entries = list; touch(); await loadFile(OD).catch(() => {}); await writeFile(OD); }
+export async function saveEntries(OD, list) {
+  S.data.entries = list;
+  if (PLAIN) return writePlain(OD);
+  touch(); await loadFile(OD).catch(() => {}); await writeFile(OD);
+}
 
 // ---------------------------------------------------------------- Face ID / Touch ID (passkey with PRF)
 const b64u = (u8) => b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');

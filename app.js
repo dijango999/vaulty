@@ -25,7 +25,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 46;
+const APP_BUILD = 47;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -2308,12 +2308,10 @@ addEventListener('keys-locked', () => { document.querySelectorAll('.sheet-bg.key
 const keysFilter = { q: '', kind: LS.get('keysTab', 'bank') === 'login' ? 'login' : 'bank' };
 
 route('keys', async () => {
-  applyKeysProfile();
   app.innerHTML = '<div class="splash" style="position:static;min-height:60dvh"><div class="spin"></div></div>';
-  let has;
-  try { has = await K.hasVault(OD); } catch (e) { app.innerHTML = `<div class="note">Could not reach OneDrive: ${esc(e.message)}</div>`; return; }
-  if (!has) return keysSetup();
-  if (!K.isUnlocked()) return keysUnlock();
+  let st;
+  try { st = await K.openPlain(OD); } catch (e) { app.innerHTML = `<div class="note">Could not reach OneDrive: ${esc(e.message)}</div>`; return; }
+  if (st === 'legacy') return keysUnlock(true);   // old password-locked Keys: open once, then it stays open for good
   keysList();
 });
 
@@ -2400,16 +2398,16 @@ async function showRecoveryCode() {
   $('#rcP', s).onclick = () => { const w = window.open('', '_blank'); if (!w) return; w.document.write(`<title>Vaulty recovery code</title><body style="font-family:system-ui;padding:40px"><h2>Vaulty Keys – recovery code</h2><p style="font:700 26px ui-monospace,Menlo,monospace;letter-spacing:2px">${code}</p><p>Use in Vaulty › Keys › "Forgot? Use recovery code". Keep this paper safe at home.</p><p>${new Date().toLocaleDateString('en-GB')}</p></body>`); w.document.close(); w.print(); };
 }
 
-async function keysUnlock() {
+async function keysUnlock(migrate) {
   const quick = await K.quickAvailable();
-  app.innerHTML = `<div class="hero" style="padding-top:50px"><div style="font-size:54px">🔒</div><h1>Keys are locked</h1><button class="pill" id="kSwitch" style="display:block;margin:10px auto 0">${esc(person(keysWho())?.name?.split(' ')[0] || 'You')}'s Keys · switch person</button><p class="muted">${quick ? `Use ${K.bioName()}` : 'Enter your master password'}</p></div>
+  app.innerHTML = `<div class="hero" style="padding-top:50px"><div style="font-size:54px">🔓</div><h1>${migrate ? 'Open Keys one last time' : 'Keys are locked'}</h1>${migrate ? '<p class="small">Your passwords were locked before. Unlock once – after that Keys opens without any password, for you and Aslaha.</p>' : ''}<button class="pill" id="kSwitch" hidden></button><p class="muted">${quick ? `Use ${K.bioName()}` : 'Enter your master password'}</p></div>
     ${quick ? `<button class="btn block" id="bioB" style="height:58px;font-size:17px">${K.bioName() === 'Face ID' ? '🙂' : '👆'} Unlock with ${K.bioName()}</button>
       <button class="btn ghost block" id="usePw" style="margin-top:10px">Use master password</button>` : ''}
     <form class="card" id="ulF" autocomplete="off" ${quick ? 'hidden' : ''} style="margin-top:12px"><div class="field"><input id="mp" type="text" data-mask class="masked" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-bwignore data-1p-ignore data-lpignore="true" placeholder="Master password"></div>
     <button class="btn block" id="ulB">Unlock</button></form>
     <button class="pill" id="forgot" style="display:block;margin:14px auto 0">Forgot password? Use recovery code</button>
     <p class="small muted" style="text-align:center">Locks again after 5 minutes, or when you leave the app.</p>`;
-  addEyes(); $('#kSwitch').onclick = () => pickKeysUser();
+  addEyes();
   $('#forgot').onclick = async () => {
     const c = prompt('Type your recovery code (from your email or the printed paper)'); if (!c) return;
     try {
@@ -2451,6 +2449,14 @@ function entryArchived(e) {
 /** Who uses Keys on this device – each person has completely separate Keys. */
 const keysWho = () => { const w = LS.get('keysWho'); return (vault?.people || []).some((p) => p.id === w) ? w : self()?.id || ''; };
 function applyKeysProfile() { const w = keysWho(); K.setProfile(w, w === self()?.id); }
+/** Choose whose cards & passwords to see – any family member (parents too). Everyone using the app can see all. */
+function pickKeysMember() {
+  const count = (id) => K.entries().filter((e) => (e.owner || self()?.id) === id && !entryArchived(e)).length;
+  const ppl = [...(vault?.people || [])].sort((x, y) => (y.relation === 'self') - (x.relation === 'self') || count(y.id) - count(x.id));
+  const s = sheet(`<h2 style="margin-top:0">Whose cards & passwords?</h2><div class="list">${ppl.map((p) => `<button class="folder" data-pick="${esc(p.id)}">${avatar(p, true)}<div class="grow"><b>${esc(p.name)}</b><div class="small muted">${count(p.id) ? count(p.id) + ' saved' : 'nothing yet'}</div></div>${p.id === keysWho() ? '✓' : '›'}</button>`).join('')}</div>
+    <p class="small muted">Not in the list? Add them in More › Family members.</p>`);
+  s.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = () => { LS.set('keysWho', b.dataset.pick); keysFilter.archive = false; s.close(); keysList(); }));
+}
 function pickKeysUser() {
   return new Promise((done) => {
     const ppl = (vault?.people || []).filter((p) => !/son|daughter|child/.test(p.relation || ''));
@@ -2465,7 +2471,7 @@ async function saveKey(e) { e.updated = new Date().toISOString(); const list = K
 
 function keysList() {
   const who = keysWho();
-  const all = K.entries();
+  const all = K.entries().filter((e) => (e.owner || self()?.id) === who);
   const q = keysFilter.q.toLowerCase().trim();
   const isBank = (e) => e.kind === 'bank' || e.kind === 'card';
   const match = (e) => (q ? true : (keysFilter.kind === 'bank' ? isBank(e) : !isBank(e)))
@@ -2474,16 +2480,16 @@ function keysList() {
   const arcCount = all.filter(entryArchived).length, oldCards = all.filter((e) => !entryArchived(e)).reduce((n, e) => n + e.sections.filter(secArchived).length, 0);
   const list = all.filter(match).filter((e) => showArc ? (entryArchived(e) || e.sections.some(secArchived)) : !entryArchived(e)).sort((a, b) => (a.kind === 'login') - (b.kind === 'login') || a.title.localeCompare(b.title));
   const cards = showArc ? [] : all.filter((e) => !entryArchived(e)).flatMap((e) => e.sections.filter((s) => !secArchived(s)).flatMap((s) => s.fields.filter((f) => f.kind === 'card').map((f) => ({ e, s, f, exp: s.fields.find((x) => /exp|valid/i.test(x.label))?.value || '' }))));
-  const sub = (e) => { const u = e.sections.flatMap((s) => s.fields).find((f) => !f.secret && /user|email|login|customer id/i.test(f.label)); return u ? u.value : e.sections.filter((s) => !secArchived(s)).map((s) => s.name).filter(Boolean).join(' · ') || `${e.sections.reduce((n, s) => n + s.fields.length, 0)} items`; };
-  app.innerHTML = `<div class="top"><div class="grow"><h1 style="margin:0">${esc(person(who)?.name?.split(' ')[0] || 'My')}'s Keys</h1><div class="small muted">${all.length} saved · 🔒 encrypted · only ${esc(person(who)?.name?.split(' ')[0] || 'you')} can open</div></div>
-      <button class="iconbtn" id="kAdd" title="Add">＋</button><button class="iconbtn" id="kMenu" title="More">⋯</button><button class="iconbtn" id="kLock" title="Lock">🔒</button></div>
-    <div id="bioBan"></div>
+  const sub = (e) => { const u = e.sections.flatMap((s) => s.fields).find((f) => !f.secret && /user|email|login|customer id/i.test(f.label)); return u ? u.value : e.sections.filter((s) => !secArchived(s)).map((s) => s.name).filter(Boolean).join(' · ') || ((n) => `${n} detail${n === 1 ? '' : 's'}`)(e.sections.reduce((n, s) => n + s.fields.length, 0)); };
+  const pw = person(who) || self();
+  app.innerHTML = `<div class="top"><button class="kacct" id="kWho">${avatar(pw, true)}<div style="text-align:left;min-width:0"><div class="tiny muted">Cards & passwords of</div><b>${esc(pw?.name || 'Me')}</b></div><span class="muted">▾</span></button><div class="grow"></div>
+      <button class="iconbtn" id="kAdd" title="Add">＋</button><button class="iconbtn" id="kMenu" title="More">⋯</button></div>
     <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="kq" placeholder="Search banks, cards, apps…" value="${esc(keysFilter.q)}" autocomplete="off"></div>
     <div class="ktabs">${[['bank', 'Banks'], ['login', 'Passwords']].map(([k, l]) => `<button data-kk="${k}" class="${keysFilter.kind === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    ${!all.length ? `<div class="card" style="text-align:center"><div style="font-size:40px">📥</div><b>Bring in your notes</b><p class="small muted">Pick your Word, Excel or text file with bank and login details – Vaulty reads it on this device and locks everything.</p><button class="btn block" id="kImp">Import from a document</button><button class="btn ghost block" id="kAdd2" style="margin-top:8px">Add one manually</button></div>` : ''}
+    ${!all.length ? `<div class="card" style="text-align:center"><div style="font-size:40px">📥</div><b>Bring in your notes</b><p class="small muted">Nothing saved for ${esc(pw?.name?.split(' ')[0] || 'this person')} yet. Pick a Word, Excel or text file with their bank and login details, or add them one by one.</p><button class="btn block" id="kImp">Import from a document</button><button class="btn ghost block" id="kAdd2" style="margin-top:8px">Add one manually</button></div>` : ''}
     ${cards.length && keysFilter.kind === 'bank' && !q ? `<h2>Cards</h2><div class="vcards">${cards.map(({ e, s, f, exp }, i) => `<button class="vcard g${(i % 6) + 1}" data-ke="${esc(e.id)}"><span class="ty">${esc(e.title)}</span><span class="nm">${esc(s.name || f.label)}</span><span class="ft"><span class="no">•••• ${esc(digitsOf(f.value).slice(-4))}</span><span>${esc(exp)}</span></span></button>`).join('')}</div>` : ''}
     ${showArc ? `<div class="row" style="margin:14px 0 4px"><button class="pill" id="arcBack">‹ Back</button><h2 style="margin:0">🗄 Archive</h2></div><p class="small muted" style="margin-top:4px">Expired cards and things you archived. Open one to see it or restore it.</p>` : ''}
-    ${list.length ? `${showArc ? '' : q ? '<h2>Results</h2>' : keysFilter.kind === 'bank' ? '<h2>Banks</h2>' : ''}<div class="list">${list.map((e) => `<button class="folder" data-ke="${esc(e.id)}"><span style="font-size:24px">${KICON[e.kind] || '🔐'}</span><div class="grow" style="min-width:0"><b>${esc(e.title)}</b><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${showArc && !entryArchived(e) ? `${e.sections.filter(secArchived).length} old card${e.sections.filter(secArchived).length > 1 ? 's' : ''}` : esc(sub(e))}</div></div>›</button>`).join('')}</div>` : all.length ? `<p class="muted" style="text-align:center">${showArc ? 'Nothing archived yet' : 'Nothing matches'}</p>` : ''}
+    ${list.length ? `${showArc ? '' : q ? '<h2>Results</h2>' : '<div style="height:12px"></div>'}<div class="list">${list.map((e) => `<button class="folder" data-ke="${esc(e.id)}"><span style="font-size:24px">${KICON[e.kind] || '🔐'}</span><div class="grow" style="min-width:0"><b>${esc(e.title)}</b><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${showArc && !entryArchived(e) ? `${e.sections.filter(secArchived).length} old card${e.sections.filter(secArchived).length > 1 ? 's' : ''}` : esc(sub(e))}</div></div>›</button>`).join('')}</div>` : all.length ? `<p class="muted" style="text-align:center">${showArc ? 'Nothing archived yet' : 'Nothing matches'}</p>` : ''}
     ${!showArc && (arcCount || oldCards) ? `<button class="folder" id="arcOpen" style="width:100%;margin-top:16px"><span style="font-size:24px">🗄</span><div class="grow"><b>Archive</b><div class="small muted">${[arcCount ? `${arcCount} entr${arcCount > 1 ? 'ies' : 'y'}` : '', oldCards ? `${oldCards} old card${oldCards > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</div></div>›</button>` : ''}`;
   if ($('#arcOpen')) $('#arcOpen').onclick = () => { keysFilter.archive = true; keysList(); };
   if ($('#arcBack')) $('#arcBack').onclick = () => { keysFilter.archive = false; keysList(); };
@@ -2491,47 +2497,24 @@ function keysList() {
   app.querySelectorAll('[data-kk]').forEach((b) => (b.onclick = () => { keysFilter.kind = b.dataset.kk; LS.set('keysTab', b.dataset.kk); keysList(); }));
   hydrateAvatars(app);
   app.querySelectorAll('[data-ke]').forEach((b) => (b.onclick = () => openKey(b.dataset.ke)));
-  $('#kLock').onclick = () => { K.lock(); render(); };
-  if (!K.hasCode()) { const ban = $('#bioBan'); ban.insertAdjacentHTML('afterend', `<button class="folder" id="rcBan" style="margin-bottom:10px;width:100%"><span style="font-size:24px">🧾</span><div class="grow"><b>Get a recovery code</b><div class="small muted">So you can get in even if you forget your password</div></div>›</button>`); $('#rcBan').onclick = async () => { if (!(await needMaster())) return; $('#rcBan').remove(); showRecoveryCode(); }; }
-  Promise.all([K.quickAvailable(), K.bioAvailable()]).then(([on, ok]) => { const ban = $('#bioBan'); if (on || !ok || !ban) return;
-    ban.innerHTML = `<button class="folder" id="bioOn" style="margin-bottom:10px;width:100%"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>Turn on ${K.bioName()} here</b><div class="small muted">Open Keys with ${K.bioName()} instead of typing your password</div></div>›</button>`;
-    $('#bioOn').onclick = async () => { if (await needMaster() && await quickGuide()) ban.innerHTML = ''; }; });
+  $('#kWho').onclick = pickKeysMember;
   $('#kAdd').onclick = () => editKey(null);
   if ($('#kAdd2')) $('#kAdd2').onclick = () => editKey(null);
   if ($('#kImp')) $('#kImp').onclick = importKeys;
   $('#kMenu').onclick = () => {
     const s = sheet(`<h2 style="margin-top:0">Keys</h2><div class="list">
-      <button class="folder" id="m8">${avatar(person(keysWho()) || self(), true)}<div class="grow"><b>Switch person</b><div class="small muted">Using ${esc(person(keysWho())?.name || 'you')}'s Keys on this device</div></div>›</button>
       <button class="folder" id="m1"><span style="font-size:24px">📥</span><div class="grow"><b>Import from a document</b><div class="small muted">Word, Excel, CSV, text – read on this device</div></div>›</button>
-      <button class="folder" id="m4"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>${K.bioName()} on this device</b><div class="small muted" id="m4s">…</div></div>›</button>
-      <button class="folder" id="m5"><span style="font-size:24px">🧾</span><div class="grow"><b>${K.hasCode() ? 'Make a new recovery code' : 'Get a recovery code'}</b><div class="small muted">Email it to yourself or print it – opens Keys if you forget the password</div></div>›</button>
-      <button class="folder" id="m2"><span style="font-size:24px">🔁</span><div class="grow"><b>Change master password</b></div>›</button>
-      <button class="folder" id="m6"><span style="font-size:24px">👁</span><div class="grow"><b>${LS.get('keysHide', false) ? 'Show passwords openly' : 'Hide passwords until tapped'}</b><div class="small muted">Now: ${LS.get('keysHide', false) ? 'hidden as •••• until you tap 👁' : 'shown openly once Keys is unlocked'}</div></div>›</button>
-      <button class="folder" id="m3"><span style="font-size:24px">🔒</span><div class="grow"><b>Lock now</b></div>›</button>
+      <button class="folder" id="m6"><span style="font-size:24px">👁</span><div class="grow"><b>${LS.get('keysHide', false) ? 'Show passwords openly' : 'Hide passwords until tapped'}</b><div class="small muted">Now: ${LS.get('keysHide', false) ? 'hidden as •••• until you tap 👁' : 'shown openly'}</div></div>›</button>
       <p class="tiny muted" style="text-align:center;margin:6px 0 0">Vaulty build ${APP_BUILD}</p>
-      <button class="folder" id="m7"><span style="font-size:24px">🧹</span><div class="grow"><b style="color:var(--red)">Delete all entries</b><div class="small muted">Start Keys fresh – then import your tidy file again</div></div>›</button></div>`);
+      <button class="folder" id="m7"><span style="font-size:24px">🧹</span><div class="grow"><b style="color:var(--red)">Delete all of ${esc(person(keysWho())?.name?.split(' ')[0] || 'this person')}'s entries</b><div class="small muted">Start Keys fresh – then import your tidy file again</div></div>›</button></div>`);
     s.classList.add('keys');
     $('#m1', s).onclick = () => { s.close(); importKeys(); };
-    $('#m8', s).onclick = () => { s.close(); K.lock(); pickKeysUser(); };
-    $('#m3', s).onclick = () => { s.close(); K.lock(); render(); };
     $('#m7', s).onclick = async () => {
-      if (prompt(`Delete all ${K.entries().length} entries from these Keys? This can't be undone.\nType DELETE to confirm.`) !== 'DELETE') return;
-      try { await K.saveEntries(OD, []); s.close(); toast('🧹 Keys emptied'); keysList(); } catch (e) { toast(e.message); }
+      const w = keysWho(), n = K.entries().filter((e) => (e.owner || self()?.id) === w).length;
+      if (prompt(`Delete all ${n} of ${person(w)?.name || 'this person'}'s cards & passwords? This can't be undone.\nType DELETE to confirm.`) !== 'DELETE') return;
+      try { await K.saveEntries(OD, K.entries().filter((e) => (e.owner || self()?.id) !== w)); s.close(); toast('🧹 Keys emptied'); keysList(); } catch (e) { toast(e.message); }
     };
     $('#m6', s).onclick = () => { LS.set('keysHide', !LS.get('keysHide', false)); s.close(); toast(LS.get('keysHide') ? 'Passwords hidden until tapped' : 'Passwords shown openly'); };
-    K.quickAvailable().then((on) => { const el = $('#m4s', s); if (el) el.textContent = on ? 'On – tap to turn off' : 'Off – tap to turn on'; });
-    $('#m5', s).onclick = async () => { if (K.hasCode() && !confirm('Make a new code? The old one will stop working.')) return; if (!(await needMaster())) return; s.close(); showRecoveryCode(); };
-    $('#m4', s).onclick = async () => {
-      if (await K.quickAvailable()) { if (!confirm(`Turn off ${K.bioName()} on this device? You'll type your master password instead.`)) return; await K.disableQuick(); s.close(); toast(`${K.bioName()} turned off here`); keysList(); return; }
-      s.close(); if (await needMaster()) await quickGuide();
-    };
-    $('#m2', s).onclick = async () => {
-      if (!(await needMaster())) return;
-      const a = prompt('New master password (at least 8 characters)'); if (!a) return;
-      if (a.length < 8) return toast('Use at least 8 characters');
-      if (prompt('Type the new master password again') !== a) return toast('They didn\'t match – nothing changed');
-      try { await K.changePassword(OD, a); toast('🔁 Master password changed'); s.close(); } catch (e) { toast(e.message); }
-    };
   };
 }
 
@@ -2578,7 +2561,7 @@ function openKey(eid) {
 
 function editKey(eid) {
   const orig = eid ? K.entries().find((x) => x.id === eid) : null;
-  const e = orig ? JSON.parse(JSON.stringify(orig)) : { id: uid(), title: '', kind: keysFilter.kind === 'bank' ? 'bank' : 'login', sections: [{ name: '', fields: [{ label: 'Username', value: '' }, { label: 'Password', value: '', secret: true }] }] };
+  const e = orig ? JSON.parse(JSON.stringify(orig)) : { id: uid(), owner: keysWho(), title: '', kind: keysFilter.kind === 'bank' ? 'bank' : 'login', sections: [{ name: '', fields: [{ label: 'Username', value: '' }, { label: 'Password', value: '', secret: true }] }] };
   const s = sheet(`<div class="row" style="margin-bottom:8px"><div class="grow"><b style="font-size:19px">${orig ? 'Edit' : 'Add'} key</b></div><button class="iconbtn" data-x>✕</button></div><div class="kedit"></div>
     <div class="btns" style="margin-top:12px"><button class="btn grow" id="kSave">Save</button>${orig ? '<button class="btn danger" id="kDel">Delete</button>' : ''}</div>`);
   s.classList.add('keys');
@@ -2634,13 +2617,13 @@ function importKeys() {
     if (!/\.(docx|xlsx|xlsm|xls|csv|tsv|txt|rtf|md|numbers)$/i.test(file.name)) return toast('Pick a Word (.docx), Excel (.xlsx), CSV or text file');
     try { found = await K.readFile(file); } catch (e) { return toast('Could not read that file: ' + e.message); }
     if (!found.length) return toast('No details found in that file');
-    const existing = new Set(K.entries().map((e) => e.title.toLowerCase()));
-    const s = sheet(`<h2 style="margin-top:0">Found ${found.length} entries</h2><p class="small muted" style="margin-top:-6px">Read on this device from “${esc(file.name)}”. Untick anything you don't want. You can edit any of them later.</p>
+    const existing = new Set(K.entries().filter((e) => (e.owner || self()?.id) === keysWho()).map((e) => e.title.toLowerCase()));
+    const s = sheet(`<h2 style="margin-top:0">Found ${found.length} entries</h2><p class="small muted" style="margin-top:-6px">For <b>${esc(person(keysWho())?.name || 'you')}</b> · read on this device from “${esc(file.name)}”. Untick anything you don't want. You can edit any of them later.</p>
       <div class="list" style="max-height:46dvh;overflow:auto">${found.map((e, i) => `<label class="folder" style="cursor:pointer"><input type="checkbox" data-i="${i}" ${existing.has(e.title.toLowerCase()) || e.old ? '' : 'checked'}><span style="font-size:22px">${KICON[e.kind]}</span><div class="grow"><b>${esc(e.title)}</b><div class="small muted">${e.sections.reduce((n, x) => n + x.fields.length, 0)} details${existing.has(e.title.toLowerCase()) ? ' · already saved' : ''}${e.old ? ` · from “${esc(e.old)}” sheet` : ''}</div></div></label>`).join('')}</div>
       <button class="btn block" id="kImpGo" style="margin-top:12px">Lock & save</button>`);
     s.classList.add('keys');
     $('#kImpGo', s).onclick = async () => {
-      const pick = [...s.querySelectorAll('[data-i]')].filter((c) => c.checked).map((c) => { const { old, ...e } = found[+c.dataset.i]; return e; });
+      const pick = [...s.querySelectorAll('[data-i]')].filter((c) => c.checked).map((c) => { const { old, ...e } = found[+c.dataset.i]; return { ...e, owner: keysWho() }; });
       try { await K.saveEntries(OD, [...K.entries(), ...pick]); } catch (e) { return toast(e.message); }
       s.close(); toast(`🔒 ${pick.length} saved`); keysList(); afterKeysImport(file.name);
     };
@@ -2652,8 +2635,8 @@ function importKeys() {
 function afterKeysImport(fileName) {
   const base = fileName.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const plain = (vault?.docs || []).filter((d) => { const n = (d.name + ' ' + d.title).toLowerCase().replace(/[^a-z0-9]+/g, ' '); return (base && n.includes(base)) || /password|login notes|bank cards|pin codes/.test(n); });
-  const s = sheet(`<h2 style="margin-top:0">🔒 Done – now remove the unlocked copies</h2>
-    <p class="small">Your details are now encrypted in Keys. The original file is still readable by anyone who opens it.</p>
+  const s = sheet(`<h2 style="margin-top:0">✅ Saved – now tidy up the original</h2>
+    <p class="small">Your details are now in Keys. You don't need the original file any more.</p>
     ${plain.length ? `<p class="small"><b>Vaulty also has ${plain.length} plain copy${plain.length > 1 ? 'ies' : ''} in its documents:</b></p><div class="list">${plain.map((d) => `<div class="folder"><span style="font-size:22px">📄</span><div class="grow"><b>${esc(d.title)}</b><div class="small muted">${esc(d.name)}</div></div></div>`).join('')}</div>
       <button class="btn danger block" id="kRm" style="margin-top:10px">Delete ${plain.length > 1 ? 'these copies' : 'this copy'} from Vaulty</button>` : ''}
     <div class="note small" style="margin-top:10px">Also delete the original “${esc(fileName)}” from your Mac / OneDrive / email once you've checked Keys looks right.</div>
