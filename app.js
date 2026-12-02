@@ -25,7 +25,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 49;
+const APP_BUILD = 50;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -105,6 +105,7 @@ async function render() {
   const h = location.hash.replace(/^#\/?/, '') || '';
   const [name, ...rest] = h.split('/');
   document.querySelectorAll('.sheet-bg').forEach((el) => el.close ? el.close() : el.remove());
+  if (name !== 'keys') { document.getElementById('kselbar')?.remove(); keysSel.on = false; keysSel.ids.clear(); }
   document.querySelectorAll('nav.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.t === (name || 'home')));
   $('#tabs').hidden = false;
   window.scrollTo(0, 0);
@@ -806,11 +807,6 @@ route('home', async () => {
   <h2>Family</h2>
   <div class="people"><button class="person add" onclick="location.hash='#/more/family'"><div class="av">+</div><span>Add</span></button>${vault.people.map((p) => `<button class="person" onclick="location.hash='#/browse/person/${esc(p.id)}'">${avatar(p)}<span>${esc(p.name.split(' (')[0].split(' ')[0])}</span></button>`).join('')}
     <button class="person" onclick="location.hash='#/browse/person/_none'"><div class="av" style="background:#94a3b8">🏠</div><span>Household</span></button></div>
-  ${(() => { const total = vault.docs.filter((d) => (isImg(d.name) || isPdf(d.name)) && !['photo', 'vehicle_photo'].includes(d.type)).length, read = vault.docs.filter((d) => d.content).length; return total > 10 && read < total * 0.5 ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" id="homeRead"><b>📖 Let Vaulty read inside your documents</b><span class="small">${total - read} not read yet – it recognises type, owner and expiry from the content, privately on this device</span></button>` : ''; })()}
-  ${(() => { const g = vault.docs.filter((d) => GENERIC_TITLE.test(d.title) || /^[A-Z0-9 _-]{10,}$/.test(d.title)).length; return g > 5 ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" id="homeRescan"><b>🔍 ${g} documents have unclear names</b><span class="small">Tap to re-scan and fix names & folders</span></button>` : ''; })()}
-  ${(() => { const hh = vault.docs.filter((d) => !d.personId).length; return vault.docs.length > 20 && hh / vault.docs.length > 0.6 ? `<button class="alert amber" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/more/family'"><b>👨‍👩‍👧‍👦 ${hh} documents aren't linked to a person yet</b><span class="small">Add your family (or load the setup file), then Vaulty sorts them</span></button>` : ''; })()}
-  ${(() => { const n = dupGroups().length; return n ? `<button class="alert teal" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/dupes'"><b>📑 ${n} possible duplicate${n > 1 ? 's' : ''}</b><span class="small">Same document saved more than once – check & tidy</span></button>` : ''; })()}
-  ${vault.docs.some((d) => d.unsure) ? `<button class="alert amber" style="width:100%;margin:4px 0 8px" onclick="location.hash='#/review'"><b>🤔 ${vault.docs.filter((d) => d.unsure).length} documents need sorting</b><span class="small">Tell Vaulty whose they are and where they go</span></button>` : ''}
   <div class="chips"><button class="chip" data-quick="scan">📄 Scan</button><button class="chip" data-quick="upload">📎 Upload</button><button class="chip" data-quick="paste">📋 Paste</button></div>
   ${vault.docs.length === 0 ? `<div class="card" style="margin-top:14px"><b>Let's fill your vault 📥</b><p class="small muted">Copy your existing OneDrive documents into Vaulty. Your original folder stays exactly as it is.</p><a class="btn" href="#/import">Import my documents</a></div>` : ''}
   ${(() => { const up = upcoming(60); return up.length || noExpiry ? `<h2>Coming up <small onclick="location.hash='#/reminders'">All reminders ›</small></h2><div class="list">${up.slice(0, 5).map(upRow).join('')}</div>
@@ -2092,7 +2088,7 @@ route('more', async (sub) => {
    <div class="card row">${avatar({ name: meInfo.displayName, color: '#0f766e' })}<div class="grow"><b>${esc(meInfo.displayName || '')}</b><div class="small muted">${esc(meInfo.mail || meInfo.userPrincipalName || '')} · ${mode() === 'member' ? 'Family member' : 'Vault owner'}</div></div></div>
    <h2>Vault</h2><div class="list">
      <button class="folder" id="readall" style="box-shadow:0 0 0 2px var(--pri)"><span style="font-size:24px">📖</span><div class="grow"><b>Read documents' contents</b><div class="small muted">${vault.docs.filter((d) => d.content).length} of ${vault.docs.filter((d) => isImg(d.name) || isPdf(d.name)).length} read · recognises type, owner, number & expiry from inside</div></div>›</button>
-     <button class="folder" id="rescan"><span style="font-size:24px">🔍</span><div class="grow"><b>Re-scan all documents</b><div class="small muted">Fix names, owners, countries and folders in one go</div></div>›</button>
+     <button class="folder" id="rescan"><span style="font-size:24px">🔍</span><div class="grow"><b>Re-scan all documents</b><div class="small muted">${(() => { const g = vault.docs.filter((d) => GENERIC_TITLE.test(d.title) || /^[A-Z0-9 _-]{10,}$/.test(d.title)).length; return g ? g + ' with unclear names · ' : ''; })()}Fix names, owners, countries and folders in one go</div></div>›</button>
      <button class="folder" onclick="location.hash='#/import'"><span style="font-size:24px">📥</span><div class="grow"><b>${vault.settings?.importedAt ? 'Import done ✓' : 'Import from OneDrive'}</b><div class="small muted">${vault.settings?.importedAt ? 'Done ' + fmtDate(vault.settings.importedAt.slice(0, 10)) + ' · run again only to pick up new files from the old folder' : 'One-time copy of your existing documents (originals untouched)'}</div></div>›</button>
      <button class="folder" onclick="location.hash='#/reminders'"><span style="font-size:24px">🔔</span><div class="grow"><b>Reminders</b><div class="small muted">Expiries, taxes, bills – add to calendar</div></div>›</button>
      <button class="folder" onclick="location.hash='#/more/family'"><span style="font-size:24px">👨‍👩‍👧‍👦</span><div class="grow"><b>Family members</b><div class="small muted">${vault.people.length} people · names, relations, nicknames</div></div>›</button>
@@ -2100,7 +2096,7 @@ route('more', async (sub) => {
      ${root.webUrl ? `<a class="folder" href="${esc(root.webUrl)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span style="font-size:24px">☁️</span><div class="grow"><b>Open vault folder in OneDrive</b><div class="small muted">Apps › Vaulty</div></div>›</a>` : ''}
      <button class="folder" onclick="location.hash='#/review'"><span style="font-size:24px">🤔</span><div class="grow"><b>Needs sorting</b><div class="small muted">${vault.docs.filter((d) => d.unsure).length} unclear documents</div></div>›</button>
      <button class="folder" id="rematch"><span style="font-size:24px">🧩</span><div class="grow"><b>Match documents to people</b><div class="small muted">Move each person's files into their own folder</div></div>›</button>
-     <button class="folder" onclick="location.hash='#/dupes'"><span style="font-size:24px">📑</span><div class="grow"><b>Duplicates</b><div class="small muted">Same document with different names</div></div>›</button>
+     <button class="folder" onclick="location.hash='#/dupes'"><span style="font-size:24px">📑</span><div class="grow"><b>Duplicates</b><div class="small muted">${dupGroups().length ? dupGroups().length + ' possible · ' : ''}Same document with different names</div></div>›</button>
      <button class="folder" id="locks"><span style="font-size:24px">🔑</span><div class="grow"><b>Password-protected PDFs</b><div class="small muted">${vault.docs.filter((d) => d.locked).length ? vault.docs.filter((d) => d.locked && !d.pdfPassword).length + ' still locked · ' + vault.docs.filter((d) => d.pdfPassword).length + ' unlocked' : 'Find locked PDFs and save their passwords'}</div></div>›</button>
      <button class="folder" id="tidy"><span style="font-size:24px">🏷️</span><div class="grow"><b>Tidy up names</b><div class="small muted">Clear names like “Shaheer – Passport – 2025”, numbered in date order</div></div>›</button>
      <button class="folder" id="exp"><span style="font-size:24px">📊</span><div class="grow"><b>Export list (CSV)</b><div class="small muted">All documents with expiry dates</div></div>›</button>
@@ -2184,7 +2180,7 @@ function emptyVault() {
   if (mode() === 'member') return toast('Only the vault owner can empty Vaulty');
   const s = sheet(`<b style="font-size:19px;color:var(--red)">Empty Vaulty</b>
     <p class="small">This deletes <b>all ${vault.docs.length} documents Vaulty copied</b> into OneDrive › Apps › Vaulty, plus its list. They go to your <b>OneDrive recycle bin</b> (restorable there for a while).</p>
-    <div class="note teal small">Your original folder (e.g. “01 PERSONAL DOCUMENTS”) is <b>not touched</b>. You can import again afterwards.</div>
+    <div class="note teal small">Your original folder (e.g. “01 PERSONAL DOCUMENTS”) is <b>not touched</b>, and your <b>Keys (cards & passwords) stay as they are</b>. You can import again afterwards.</div>
     <label class="row small" style="margin:10px 0"><input type="checkbox" id="ev_keep" checked> Keep family members, reminders, saved passwords and settings</label>
     <div class="field"><label>Type DELETE to confirm</label><input id="ev_t" autocomplete="off" autocapitalize="characters"></div>
     <button class="btn danger block" id="ev_go">🗑 Empty Vaulty</button>`);
@@ -2331,6 +2327,7 @@ async function copySecret(v, label) {
   clipTimer = setTimeout(() => { if (document.hasFocus()) navigator.clipboard.writeText(' ').catch(() => {}); }, 30000);
 }
 addEventListener('keys-locked', () => { document.querySelectorAll('.sheet-bg.keys').forEach((s) => s.close()); if (location.hash.startsWith('#/keys')) render(); });
+const keysSel = { on: false, ids: new Set() };
 const keysFilter = { q: '', kind: LS.get('keysTab', 'bank') === 'login' ? 'login' : 'bank' };
 
 route('keys', async () => {
@@ -2508,33 +2505,64 @@ function keysList() {
   const cards = showArc ? [] : all.filter((e) => !entryArchived(e)).flatMap((e) => e.sections.filter((s) => !secArchived(s)).flatMap((s) => s.fields.filter((f) => f.kind === 'card').map((f) => ({ e, s, f, exp: s.fields.find((x) => /exp|valid/i.test(x.label))?.value || '' }))));
   const sub = (e) => { const u = e.sections.flatMap((s) => s.fields).find((f) => !f.secret && /user|email|login|customer id/i.test(f.label)); return u ? u.value : e.sections.filter((s) => !secArchived(s)).map((s) => s.name).filter(Boolean).join(' · ') || ((n) => `${n} detail${n === 1 ? '' : 's'}`)(e.sections.reduce((n, s) => n + s.fields.length, 0)); };
   const pw = person(who) || self();
-  app.innerHTML = `<div class="top"><button class="kacct" id="kWho">${avatar(pw, true)}<div style="text-align:left;min-width:0"><div class="tiny muted">Cards & passwords of</div><b>${esc(pw?.name || 'Me')}</b></div><span class="muted">▾</span></button><div class="grow"></div>
-      <button class="iconbtn" id="kAdd" title="Add">＋</button><button class="iconbtn" id="kMenu" title="More">⋯</button></div>
+  app.innerHTML = `<div class="khead"><button class="kacct" id="kWho">${avatar(pw, true)}<div style="text-align:left;min-width:0"><div class="tiny muted">Cards & passwords of</div><b>${esc(pw?.name || 'Me')}</b></div><span class="muted">▾</span></button>
+      ${keysSel.on ? '<button class="pill" id="kSelDone">Done</button>' : '<button class="pill" id="kSel">Select</button><button class="iconbtn" id="kAdd" title="Add">＋</button><button class="iconbtn" id="kMenu" title="More">⋯</button>'}</div>
     <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="kq" placeholder="Search banks, cards, apps…" value="${esc(keysFilter.q)}" autocomplete="off"></div>
     <div class="ktabs">${[['bank', 'Banks'], ['login', 'Passwords']].map(([k, l]) => `<button data-kk="${k}" class="${keysFilter.kind === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${!all.length ? `<div class="card" style="text-align:center"><div style="font-size:40px">📥</div><b>Bring in your notes</b><p class="small muted">Nothing saved for ${esc(pw?.name?.split(' ')[0] || 'this person')} yet. Pick a Word, Excel or text file with their bank and login details, or add them one by one.</p><button class="btn block" id="kImp">Import from a document</button><button class="btn ghost block" id="kAdd2" style="margin-top:8px">Add one manually</button></div>` : ''}
     ${cards.length && keysFilter.kind === 'bank' && !q ? `<h2>Cards</h2><div class="vcards">${cards.map(({ e, s, f, exp }, i) => `<button class="vcard g${(i % 6) + 1}" data-ke="${esc(e.id)}"><span class="ty">${esc(e.title)}</span><span class="nm">${esc(s.name || f.label)}</span><span class="ft"><span class="no">•••• ${esc(digitsOf(f.value).slice(-4))}</span><span>${esc(exp)}</span></span></button>`).join('')}</div>` : ''}
     ${showArc ? `<div class="row" style="margin:14px 0 4px"><button class="pill" id="arcBack">‹ Back</button><h2 style="margin:0">🗄 Archive</h2></div><p class="small muted" style="margin-top:4px">Expired cards and things you archived. Open one to see it or restore it.</p>` : ''}
-    ${list.length ? `${showArc ? '' : q ? '<h2>Results</h2>' : '<div style="height:12px"></div>'}<div class="list">${list.map((e) => `<button class="folder" data-ke="${esc(e.id)}"><span style="font-size:24px">${KICON[e.kind] || '🔐'}</span><div class="grow" style="min-width:0"><b>${esc(e.title)}</b><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${showArc && !entryArchived(e) ? `${e.sections.filter(secArchived).length} old card${e.sections.filter(secArchived).length > 1 ? 's' : ''}` : esc(sub(e))}</div></div>›</button>`).join('')}</div>` : all.length ? `<p class="muted" style="text-align:center">${showArc ? 'Nothing archived yet' : 'Nothing matches'}</p>` : ''}
+    ${list.length ? `${showArc ? '' : q ? '<h2>Results</h2>' : '<div style="height:12px"></div>'}<div class="list">${list.map((e) => `<button class="folder${keysSel.ids.has(e.id) ? ' ksel' : ''}" data-ke="${esc(e.id)}">${keysSel.on ? `<span class="kchk">${keysSel.ids.has(e.id) ? '✓' : ''}</span>` : ''}<span style="font-size:24px">${KICON[e.kind] || '🔐'}</span><div class="grow" style="min-width:0"><b>${esc(e.title)}</b><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${showArc && !entryArchived(e) ? `${e.sections.filter(secArchived).length} old card${e.sections.filter(secArchived).length > 1 ? 's' : ''}` : esc(sub(e))}</div></div>›</button>`).join('')}</div>` : all.length ? `<p class="muted" style="text-align:center">${showArc ? 'Nothing archived yet' : 'Nothing matches'}</p>` : ''}
     ${!showArc && (arcCount || oldCards) ? `<button class="folder" id="arcOpen" style="width:100%;margin-top:16px"><span style="font-size:24px">🗄</span><div class="grow"><b>Archive</b><div class="small muted">${[arcCount ? `${arcCount} entr${arcCount > 1 ? 'ies' : 'y'}` : '', oldCards ? `${oldCards} old card${oldCards > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</div></div>›</button>` : ''}`;
   if ($('#arcOpen')) $('#arcOpen').onclick = () => { keysFilter.archive = true; keysList(); };
   if ($('#arcBack')) $('#arcBack').onclick = () => { keysFilter.archive = false; keysList(); };
   const kq = $('#kq'); kq.oninput = () => { keysFilter.q = kq.value; const pos = kq.selectionStart; keysList(); const n = $('#kq'); n.focus(); n.setSelectionRange(pos, pos); };
   app.querySelectorAll('[data-kk]').forEach((b) => (b.onclick = () => { keysFilter.kind = b.dataset.kk; LS.set('keysTab', b.dataset.kk); keysList(); }));
   hydrateAvatars(app);
-  app.querySelectorAll('[data-ke]').forEach((b) => (b.onclick = () => openKey(b.dataset.ke)));
+  app.querySelectorAll('[data-ke]').forEach((b) => (b.onclick = () => {
+    if (!keysSel.on) return openKey(b.dataset.ke);
+    if (!b.classList.contains('folder')) return;
+    keysSel.ids.has(b.dataset.ke) ? keysSel.ids.delete(b.dataset.ke) : keysSel.ids.add(b.dataset.ke); keysList();
+  }));
+  if ($('#kSel')) $('#kSel').onclick = () => { keysSel.on = true; keysSel.ids.clear(); keysList(); };
+  if ($('#kSelDone')) $('#kSelDone').onclick = () => { keysSel.on = false; keysSel.ids.clear(); keysList(); };
+  document.getElementById('kselbar')?.remove();
+  if (keysSel.on) {
+    const bar = document.createElement('div'); bar.id = 'kselbar'; bar.className = 'bagbar';
+    const n = keysSel.ids.size, inArc = !!keysFilter.archive;
+    bar.innerHTML = `<b class="grow">${n ? n + ' selected' : 'Tap items to select'}</b>
+      <button class="pill" id="ksAll">All</button>
+      <button class="btn" id="ksArc" ${n ? '' : 'disabled'}>${inArc ? '↩︎ Restore' : '🗄 Archive'}</button>
+      <button class="btn danger" id="ksDel" ${n ? '' : 'disabled'}>🗑</button>`;
+    document.body.appendChild(bar);
+    $('#ksAll').onclick = () => { const allOn = list.every((e) => keysSel.ids.has(e.id)); list.forEach((e) => (allOn ? keysSel.ids.delete(e.id) : keysSel.ids.add(e.id))); keysList(); };
+    $('#ksArc').onclick = async () => {
+      const ids = keysSel.ids; const restore = inArc;
+      const next = K.entries().map((e) => ids.has(e.id) ? { ...e, archived: !restore, sections: restore ? e.sections.map((s) => (secExpired(s) && s.archived == null ? { ...s, archived: false } : s)) : e.sections, updated: new Date().toISOString() } : e);
+      try { await K.saveEntries(OD, next); toast(restore ? `↩︎ ${ids.size} restored` : `🗄 ${ids.size} moved to archive`); keysSel.on = false; keysSel.ids.clear(); keysList(); } catch (err) { toast(err.message); }
+    };
+    $('#ksDel').onclick = async () => {
+      if (!confirm(`Delete ${keysSel.ids.size} item${keysSel.ids.size > 1 ? 's' : ''} for good? (Archive keeps them instead.)`)) return;
+      try { await K.saveEntries(OD, K.entries().filter((e) => !keysSel.ids.has(e.id))); toast('🗑 Deleted'); keysSel.on = false; keysSel.ids.clear(); keysList(); } catch (err) { toast(err.message); }
+    };
+  }
   $('#kWho').onclick = pickKeysMember;
-  $('#kAdd').onclick = () => editKey(null);
+  if ($('#kAdd')) $('#kAdd').onclick = () => editKey(null);
   if ($('#kAdd2')) $('#kAdd2').onclick = () => editKey(null);
   if ($('#kImp')) $('#kImp').onclick = importKeys;
-  $('#kMenu').onclick = () => {
+  if ($('#kMenu')) $('#kMenu').onclick = () => {
     const s = sheet(`<h2 style="margin-top:0">Keys</h2><div class="list">
       <button class="folder" id="m1"><span style="font-size:24px">📥</span><div class="grow"><b>Import from a document</b><div class="small muted">Word, Excel, CSV, text – read on this device</div></div>›</button>
       <button class="folder" id="m6"><span style="font-size:24px">👁</span><div class="grow"><b>${LS.get('keysHide', false) ? 'Show passwords openly' : 'Hide passwords until tapped'}</b><div class="small muted">Now: ${LS.get('keysHide', false) ? 'hidden as •••• until you tap 👁' : 'shown openly'}</div></div>›</button>
+      <button class="folder" id="m9"><span style="font-size:24px">🧨</span><div class="grow"><b style="color:var(--red)">Empty Keys for everyone</b><div class="small muted">Deletes every member's cards & passwords – documents are not touched</div></div>›</button>
       <p class="tiny muted" style="text-align:center;margin:6px 0 0">Vaulty build ${APP_BUILD}</p>
       <button class="folder" id="m7"><span style="font-size:24px">🧹</span><div class="grow"><b style="color:var(--red)">Delete all of ${esc(person(keysWho())?.name?.split(' ')[0] || 'this person')}'s entries</b><div class="small muted">Start Keys fresh – then import your tidy file again</div></div>›</button></div>`);
     s.classList.add('keys');
     $('#m1', s).onclick = () => { s.close(); importKeys(); };
+    $('#m9', s).onclick = async () => {
+      if (prompt(`Delete ALL ${K.entries().length} cards & passwords for every family member? This can't be undone.\nType EMPTY KEYS to confirm.`)?.trim().toUpperCase() !== 'EMPTY KEYS') return;
+      try { await K.saveEntries(OD, []); s.close(); toast('Keys emptied'); keysList(); } catch (e) { toast(e.message); }
+    };
     $('#m7', s).onclick = async () => {
       const w = keysWho(), n = K.entries().filter((e) => (e.owner || self()?.id) === w).length;
       if (prompt(`Delete all ${n} of ${person(w)?.name || 'this person'}'s cards & passwords? This can't be undone.\nType DELETE to confirm.`) !== 'DELETE') return;

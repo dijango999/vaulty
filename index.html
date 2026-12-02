@@ -346,7 +346,14 @@ a.btn{text-decoration:none}
 .ksecin{width:100%;background:transparent;border:0;border-bottom:1px dashed var(--line);color:var(--ink);font-weight:700;padding:4px 0 8px;font-size:15px}
 @media (max-width: 899px){ nav.tabs{width:min(370px,calc(100% - 28px))} nav.tabs a{min-width:0} }
 .pwwrap{position:relative}
-.kacct{display:flex;align-items:center;gap:10px;border:0;background:var(--card);color:var(--ink);border-radius:999px;padding:5px 16px 5px 5px;cursor:pointer;max-width:75%}
+.kchk{width:24px;height:24px;border-radius:50%;border:2px solid var(--muted);display:grid;place-items:center;font-size:14px;font-weight:800;flex:none}
+.folder.ksel{outline:2px solid var(--ink)} .folder.ksel .kchk{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+#kselbar .btn{padding:9px 14px} #kselbar .btn[disabled]{opacity:.4}
+.kacct{display:flex;align-items:center;gap:10px;border:0;background:var(--card);color:var(--ink);border-radius:999px;padding:5px 14px 5px 5px;cursor:pointer;flex:1;min-width:0;max-width:420px}
+.kacct>div{flex:1}
+.khead{display:flex;align-items:center;gap:6px;padding:14px 0 6px}
+.khead .iconbtn{width:38px;height:38px;flex:none}
+.khead .pill{flex:none}
 .kacct .av{width:40px;height:40px;margin:0;border-radius:50%;font-size:14px;flex:none}
 .kacct b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kwho{display:flex;gap:8px;overflow-x:auto;margin:12px 0 4px;scrollbar-width:none}
