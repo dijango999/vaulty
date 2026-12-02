@@ -2344,9 +2344,9 @@ function bioGuide() {
   return new Promise((done) => {
     const ios = /iPhone|iPad/.test(navigator.userAgent), chrome = /Chrome|CriOS/.test(navigator.userAgent) && !/Edg/.test(navigator.userAgent);
     const steps = ios
-      ? ['Tap <b>Turn on</b> below', 'iPhone asks <b>“Save a passkey for Vaulty Keys?”</b> – tap <b>Continue</b>', 'Look at the phone for <b>Face ID</b> (or type your phone passcode)']
+      ? ['Tap <b>Turn on</b> below', 'If iPhone offers <b>Bitwarden</b>, tap <b>Other options</b> / <b>Save another way</b> and pick <b>Passwords</b> (Apple) – Bitwarden can\'t unlock Keys', 'Tap <b>Continue</b> and look at the phone for <b>Face ID</b> (or type your phone passcode)']
       : chrome
-        ? ['Click <b>Turn on</b> below', 'Chrome asks where to save a <b>passkey</b> – choose <b>iCloud Keychain</b> or <b>this Mac / Chrome profile</b> (not “phone or tablet”)', 'Touch the <b>Touch ID</b> key (or type your Mac password)']
+        ? ['Click <b>Turn on</b> below', 'Chrome asks where to save a <b>passkey</b> – choose <b>iCloud Keychain</b> or <b>Google Password Manager</b> (not Bitwarden, not “phone or tablet”)', 'Touch the <b>Touch ID</b> key (or type your Mac password)']
         : ['Click <b>Turn on</b> below', 'Your Mac asks to <b>save a passkey</b> – click <b>Continue</b>', 'Touch the <b>Touch ID</b> key (or type your Mac password)'];
     const s = sheet(`<h2 style="margin-top:0">${K.bioName() === 'Face ID' ? '🙂' : '👆'} Turn on ${K.bioName()}</h2>
       <p class="small muted" style="margin-top:-6px">A <b>passkey</b> is just your ${K.bioName()} saved for Vaulty – no new password to remember.</p>
@@ -2361,7 +2361,9 @@ function bioGuide() {
       try { await K.addBio(OD); s.close(); toast(`✅ ${K.bioName()} is on`); done(true); }
       catch (e) {
         b.disabled = false; b.textContent = 'Try again';
-        const hint = e.name === 'NotAllowedError'
+        const hint = e.name === 'NoPRF'
+          ? `That passkey was saved in an app that can't unlock Keys (like <b>Bitwarden</b>). Open Bitwarden and delete the <b>“Vaulty Keys”</b> passkey, then tap Try again and choose <b>${ios ? 'Passwords (Apple)' : 'iCloud Keychain'}</b>.${ios ? ' Tip: in <b>Settings → General → AutoFill & Passwords</b> keep <b>Passwords</b> on.' : ''}`
+          : e.name === 'NotAllowedError'
           ? (ios ? 'It was cancelled or blocked. Check <b>Settings → your name → iCloud → Passwords</b> (Keychain) is <b>on</b>, then try again.' : 'It was cancelled or blocked. In the passkey window choose <b>iCloud Keychain</b> or <b>this device</b>, then touch Touch ID.')
           : e.name === 'InvalidStateError' ? 'A passkey already exists on this device – tap Try again and pick it.' : esc(e.message);
         $('#bgErr', s).innerHTML = `<div class="note small" style="margin-bottom:10px">${hint}</div>`;
@@ -2453,10 +2455,17 @@ function keysList() {
       <button class="folder" id="m4"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>${K.thisDeviceHasBio() ? `${K.bioName()} is on for this device` : `Turn on ${K.bioName()} on this device`}</b><div class="small muted">${K.passkeys().map((w) => w.device).join(', ') || 'No devices yet'}</div></div>›</button>
       <button class="folder" id="m5"><span style="font-size:24px">🧾</span><div class="grow"><b>${K.hasCode() ? 'Make a new recovery code' : 'Get a recovery code'}</b><div class="small muted">Email it to yourself or print it – opens Keys if you forget the password</div></div>›</button>
       <button class="folder" id="m2"><span style="font-size:24px">🔁</span><div class="grow"><b>Change recovery password</b></div>›</button>
-      <button class="folder" id="m3"><span style="font-size:24px">🔒</span><div class="grow"><b>Lock now</b></div>›</button></div>`);
+      <button class="folder" id="m6"><span style="font-size:24px">👁</span><div class="grow"><b>${LS.get('keysHide', false) ? 'Show passwords openly' : 'Hide passwords until tapped'}</b><div class="small muted">Now: ${LS.get('keysHide', false) ? 'hidden as •••• until you tap 👁' : 'shown openly once Keys is unlocked'}</div></div>›</button>
+      <button class="folder" id="m3"><span style="font-size:24px">🔒</span><div class="grow"><b>Lock now</b></div>›</button>
+      <button class="folder" id="m7"><span style="font-size:24px">🧹</span><div class="grow"><b style="color:var(--red)">Delete all entries</b><div class="small muted">Start Keys fresh – then import your tidy file again</div></div>›</button></div>`);
     s.classList.add('keys');
     $('#m1', s).onclick = () => { s.close(); importKeys(); };
     $('#m3', s).onclick = () => { s.close(); K.lock(); render(); };
+    $('#m7', s).onclick = async () => {
+      if (prompt(`Delete all ${K.entries().length} entries from Keys? This can't be undone.\nType DELETE to confirm.`) !== 'DELETE') return;
+      try { await K.saveEntries(OD, []); s.close(); toast('🧹 Keys emptied'); keysList(); } catch (e) { toast(e.message); }
+    };
+    $('#m6', s).onclick = () => { LS.set('keysHide', !LS.get('keysHide', false)); s.close(); toast(LS.get('keysHide') ? 'Passwords hidden until tapped' : 'Passwords shown openly'); };
     $('#m5', s).onclick = () => { if (K.hasCode() && !confirm('Make a new code? The old one will stop working.')) return; s.close(); showRecoveryCode(); };
     $('#m4', s).onclick = async () => { if (K.thisDeviceHasBio()) return toast(`${K.bioName()} already unlocks Keys here`); s.close(); if (await bioGuide()) keysList(); };
     $('#m2', s).onclick = async () => {
@@ -2473,9 +2482,9 @@ function openKey(eid) {
   const shown = new Set();
   const draw = () => {
     s.querySelector('.kbody').innerHTML = e.sections.map((sec, si) => `${sec.name ? `<div class="ksec">${esc(sec.name)}</div>` : ''}
-      <div class="kgroup">${sec.fields.map((f, fi) => { const k = si + '.' + fi, open = !f.secret || shown.has(k); const val = f.kind === 'card' ? fmtCard(f.value) : f.value; return `<div class="krow">
+      <div class="kgroup">${sec.fields.map((f, fi) => { const k = si + '.' + fi, hide = f.secret && LS.get('keysHide', false), open = !hide || shown.has(k); const val = f.kind === 'card' ? fmtCard(f.value) : f.value; return `<div class="krow">
         <div class="grow" style="min-width:0"><div class="kl">${esc(f.label)}</div><div class="kv ${f.kind === 'card' || /^[\d\s+-]+$/.test(f.value) ? 'mono' : ''}">${esc(open ? val : maskVal(f))}</div></div>
-        ${f.secret ? `<button class="kbtn" data-show="${k}" title="${open ? 'Hide' : 'Show'}">${open ? '🙈' : '👁'}</button>` : ''}
+        ${f.secret && LS.get('keysHide', false) ? `<button class="kbtn" data-show="${k}" title="${open ? 'Hide' : 'Show'}">${open ? '🙈' : '👁'}</button>` : ''}
         <button class="kbtn" data-copy="${k}" title="Copy">📋</button></div>`; }).join('')}</div>`).join('');
     s.querySelectorAll('[data-show]').forEach((b) => (b.onclick = () => { const k = b.dataset.show; shown.has(k) ? shown.delete(k) : shown.add(k); draw(); }));
     s.querySelectorAll('[data-copy]').forEach((b) => (b.onclick = () => { const [si, fi] = b.dataset.copy.split('.').map(Number); const f = e.sections[si].fields[fi]; copySecret(f.kind === 'card' ? digitsOf(f.value) : f.value, f.label); }));

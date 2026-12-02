@@ -106,7 +106,7 @@ async function prfKey(out) {
 async function prfGet(creds) {
   const evalByCredential = {}; for (const w of creds) evalByCredential[w.credId] = { first: unb64(w.prfSalt) };
   const a = await navigator.credentials.get({ publicKey: {
-    challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'required', timeout: 60000,
+    challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'required', timeout: 60000, hints: ['client-device'],
     allowCredentials: creds.map((w) => ({ type: 'public-key', id: unb64u(w.credId) })),
     extensions: { prf: { evalByCredential } },
   } });
@@ -125,11 +125,13 @@ export async function addBio(OD) {
     challenge: crypto.getRandomValues(new Uint8Array(32)),
     pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
     authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
-    timeout: 60000, extensions: { prf: { eval: { first: prfSalt } } },
+    timeout: 60000, hints: ['client-device'], extensions: { prf: { eval: { first: prfSalt } } },
   } });
   const credId = b64u(new Uint8Array(c.rawId));
   const ext = c.getClientExtensionResults()?.prf;
-  if (ext && ext.enabled === false) throw new Error(`This browser can't use ${bioName()} for encryption – try Safari`);
+  if (!ext || (ext.enabled !== true && !ext.results?.first)) {
+    const err = new Error('PRF'); err.name = 'NoPRF'; throw err;   // saved in an app (e.g. Bitwarden) that can't unlock encryption keys
+  }
   let out = ext?.results?.first ? new Uint8Array(ext.results.first) : null;
   if (!out) out = (await prfGet([{ credId, prfSalt: b64(prfSalt) }])).out;
   const w = { type: 'passkey', credId, prfSalt: b64(prfSalt), device: dev, added: new Date().toISOString(), ...(await seal(await prfKey(out), S.dkRaw)) };

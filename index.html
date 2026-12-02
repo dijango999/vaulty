@@ -288,7 +288,10 @@ h2 .pill{font-size:13px}
 .hello .person .av{width:46px;height:46px;border-radius:50%;font-size:16px;margin:0}
 nav.tabs .brand,nav.tabs .kbd{display:none}
 @media (min-width: 900px){
-  body{padding-left:240px}
+  .grid,.tiles,.list,.vcards,.seg,.search,.card{max-width:100%}
+  body{padding-left:240px;overflow-x:hidden}
+  #app{min-width:0;overflow-x:clip}
+  .vcard{width:300px;max-width:80%}
   #app{max-width:1180px;padding:8px 40px 60px}
   nav.tabs{left:0;top:0;bottom:0;right:auto;transform:none;width:240px;height:100dvh;border-radius:0;border:0;border-right:1px solid var(--line);background:#0b0b0d;flex-direction:column;justify-content:flex-start;align-items:stretch;padding:22px 14px;gap:4px;box-shadow:none}
   html.light nav.tabs{background:#fff}
@@ -302,7 +305,7 @@ nav.tabs .brand,nav.tabs .kbd{display:none}
   nav.tabs .kbd{display:block;margin-top:auto;font-size:12px;color:var(--muted);padding:0 12px;line-height:1.6}
   .grid{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
   .tiles{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px}
-  .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:10px}
+  .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr));gap:10px}
   .people{gap:20px} .person{width:84px} .person .av{width:76px;height:76px}
   .vcards{margin:0;padding-left:2px;padding-right:2px} .vcard{width:320px}
   .home-top{display:grid;grid-template-columns:1.1fr 1fr;gap:18px;align-items:start}
@@ -341,8 +344,7 @@ a.btn{text-decoration:none}
 .kef input{min-width:0;background:var(--card2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:9px;font-size:15px}
 .kef input:first-child{flex:0 0 36%}.kef input:nth-child(2){flex:1}
 .ksecin{width:100%;background:transparent;border:0;border-bottom:1px dashed var(--line);color:var(--ink);font-weight:700;padding:4px 0 8px;font-size:15px}
-nav.tabs{width:min(370px,calc(100% - 28px))}
-nav.tabs a{min-width:0}
+@media (max-width: 899px){ nav.tabs{width:min(370px,calc(100% - 28px))} nav.tabs a{min-width:0} }
 </style>
 </head>
 <body>
