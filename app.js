@@ -25,7 +25,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 48;
+const APP_BUILD = 49;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -873,6 +873,7 @@ function localSearch(q, { includeOld = false } = {}) {
   // "my wife's…" – "my" is just possessive when a relative is named
   const selfIds = vault.people.filter((p) => p.relation === 'self').map((p) => p.id);
   if (personIds.size > 1 && [...personIds].some((id) => !selfIds.includes(id)) && !words.some((w) => near(w, normalize(self()?.name || '').split(' ')[0] || '~'))) selfIds.forEach((id) => personIds.delete(id));
+  out.personFilter = personIds.size === 1 ? [...personIds][0] : null;
   if (types.has('emirates_id') && types.has('visa') && !words.some((w) => near(w, 'visa'))) types.delete('visa');
   const scored = vault.docs.map((d) => {
     const p = person(d.personId);
@@ -1725,6 +1726,23 @@ function remindOnOpen() {
 }
 
 // ---------------------------------------------------------------- ASK (chat)
+/** Find saved bank / card / password entries for a question like "show me adcb card details" (never sent to the AI). */
+async function keysSearch(text) {
+  try { if (!K.entries().length) await K.openPlain(OD); } catch { return []; }
+  if (!K.isUnlocked()) return [];
+  const q = normalize(text);
+  const stop = new Set('show me my the a an of for and details detail card cards credit debit number numbers no password passwords pass pin cvv account accounts bank banks login logins info information give tell what is whats where please kaanikku ente ende id user username'.split(' '));
+  const words = q.split(/\s+/).filter((w) => w.length >= 3 && !stop.has(w));
+  const intent = /card|password|pass\b|pin|cvv|account|iban|login|bank|user ?name|swift|ifsc/.test(q);
+  if (!words.length) return [];
+  let hits = K.entries().filter((e) => { const t = normalize(e.title); return words.some((w) => t.includes(w) || (w.length >= 4 && t.split(' ').some((x) => x.length >= 4 && (x.startsWith(w) || w.startsWith(x))))); });
+  if (!hits.length && intent) hits = K.entries().filter((e) => words.some((w) => normalize(e.sections.map((s) => s.name + ' ' + s.fields.map((f) => f.label).join(' ')).join(' ')).includes(w)));
+  // whose? "wife's", "uppa", a name … else everyone
+  const pre = localSearch(text); const whoId = pre.personFilter || null;
+  if (whoId) { const own = hits.filter((e) => (e.owner || self()?.id) === whoId); if (own.length) hits = own; }
+  return hits.filter((e) => !entryArchived(e)).slice(0, 6);
+}
+
 route('ask', async () => {
   const suggestions = ['My passport', 'Wife\'s Emirates ID', 'എന്റെ ലൈസൻസ്', 'Kids\' birth certificates', 'How many cars have I owned?', 'What expires soon?', 'Car insurance', 'Uppa ude Aadhaar'];
   app.innerHTML = `<div class="top"><div class="logo">✨</div><div class="grow"><b style="font-size:19px">Ask Vaulty</b><div class="small muted">${AI.aiEnabled() ? 'English · മലയാളം · Manglish' : 'Quick search · add free AI in More'}</div></div>${state.chat.length ? '<button class="iconbtn" id="clr">🧹</button>' : ''}</div>
@@ -1733,10 +1751,11 @@ route('ask', async () => {
   const chat = $('#chat');
   const draw = () => {
     chat.innerHTML = state.chat.length ? state.chat.map((m) => m.role === 'user' ? `<div class="bub me">${esc(m.text)}</div>` :
-      `<div class="bub ai">${esc(m.text)}</div>${m.docs?.length ? `<div class="list">${m.docs.map((id) => vault.docs.find((d) => d.id === id)).filter(Boolean).map((d) => docRow(d)).join('')}</div>` : ''}`).join('')
+      `<div class="bub ai">${esc(m.text)}</div>${m.keys?.length ? `<div class="list">${m.keys.map((id) => K.entries().find((e) => e.id === id)).filter(Boolean).map((e) => `<button class="folder" data-kopen="${esc(e.id)}"><span style="font-size:24px">${KICON[e.kind] || '🔐'}</span><div class="grow"><b>${esc(e.title)}</b><div class="small muted">${esc(person(e.owner || self()?.id)?.name || '')} · tap to see & copy</div></div>›</button>`).join('')}</div>` : ''}${m.docs?.length ? `<div class="list">${m.docs.map((id) => vault.docs.find((d) => d.id === id)).filter(Boolean).map((d) => docRow(d)).join('')}</div>` : ''}`).join('')
       : `<div class="empty"><div class="e">💬</div>Ask in English or Malayalam.<br>I'll find it and you can share it right away.</div><div class="chips" style="flex-wrap:wrap;justify-content:center">${suggestions.map((s) => `<button class="chip" data-sug="${esc(s)}">${esc(s)}</button>`).join('')}</div>`;
     wireDocs(chat);
     chat.querySelectorAll('[data-sug]').forEach((b) => (b.onclick = () => send(b.dataset.sug)));
+    chat.querySelectorAll('[data-kopen]').forEach((b) => (b.onclick = () => openKey(b.dataset.kopen)));
     window.scrollTo(0, document.body.scrollHeight);
   };
   const send = async (text) => {
@@ -1745,6 +1764,13 @@ route('ask', async () => {
     state.chat.push({ role: 'user', text });
     state.chat.push({ role: 'model', text: '…' }); draw();
     const slot = state.chat[state.chat.length - 1];
+    const keyHits = await keysSearch(text);
+    if (keyHits.length) {
+      slot.text = keyHits.length === 1 ? `Here are the ${keyHits[0].title} details:` : `Found ${keyHits.length} saved:`;
+      slot.keys = keyHits.map((e) => e.id);
+      const docs = localSearch(text).slice(0, 3); if (docs.length && !/card|password|pin|cvv/i.test(text)) slot.docs = docs.map((d) => d.id);
+      draw(); return;
+    }
     try {
       const pre = localSearch(text);
       if (pre.askRelation) await askWho(pre.askRelation);
@@ -1765,7 +1791,7 @@ route('ask', async () => {
       }
     } catch (e) {
       const res = localSearch(text).slice(0, 6);
-      slot.text = `(${e.message}) Here's what a quick search found:`;
+      slot.text = res.length ? (res.length === 1 ? 'Here it is:' : `Found ${res.length}:`) : 'I couldn\'t find that – try other words.';
       slot.docs = res.map((d) => d.id);
     }
     draw();

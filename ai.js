@@ -18,16 +18,25 @@ async function call(parts, { json = true, system, temperature = 0.2 } = {}) {
     generationConfig: { temperature, ...(json ? { responseMimeType: 'application/json' } : {}) },
   };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
-  const r = await fetch(`${API}/models/${aiModel()}:generateContent`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': aiKey() }, body: JSON.stringify(body),
-  });
-  const j = await r.json();
-  if (!r.ok) {
-    const msg = j.error?.message || 'AI error';
-    if (r.status === 404) throw new Error(`AI model "${aiModel()}" not found. Reconnect AI in More.`);
-    if (r.status === 429) throw new Error('Free AI limit reached for now – try again in a minute.');
-    throw new Error(msg);
+  // busy / overloaded → wait and retry, then quietly try backup free models
+  const models = [aiModel(), 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter((m, i, a) => m && a.indexOf(m) === i);
+  let j, last; const t0 = Date.now();
+  outer: for (const model of models.slice(0, 4)) {
+    for (let attempt = 0; attempt < (model === models[0] ? 2 : 1); attempt++) {
+      if (Date.now() - t0 > 6000) break outer;
+      const r = await fetch(`${API}/models/${model}:generateContent`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': aiKey() }, body: JSON.stringify(body),
+      }).catch(() => null);
+      j = r ? await r.json().catch(() => ({})) : {};
+      if (r?.ok) break outer;
+      last = { status: r?.status || 0, msg: j.error?.message || 'AI error' };
+      if (last.status === 404 || last.status === 400 && /model/i.test(last.msg)) continue outer;       // model not available → next one
+      if (![0, 429, 500, 502, 503, 504].includes(last.status)) { const e = new Error(last.msg); e.soft = true; throw e; }
+      if (attempt === 0 && model === models[0]) await new Promise((res) => setTimeout(res, 600));
+    }
+    j = null;
   }
+  if (!j) { const e = new Error('AI busy'); e.soft = true; throw e; }
   const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
   if (!json) return text;
   try { return JSON.parse(text.replace(/^```json|```$/g, '').trim()); } catch { return { answer: text }; }
