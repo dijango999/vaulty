@@ -2331,9 +2331,43 @@ function keysSetup() {
     if (a !== b) return toast('The two passwords are different');
     $('#mpGo').disabled = true; $('#mpGo').textContent = 'Locking…';
     try { await K.create(OD, a); } catch (e) { toast(e.message); $('#mpGo').disabled = false; $('#mpGo').textContent = 'Try again'; return; }
-    try { if (await K.bioAvailable()) { await K.addBio(OD); toast(`🔑 Keys created – ${K.bioName()} is on`); } else toast('🔑 Keys created'); } catch (e) { toast(`Keys created. ${K.bioName()} not turned on: ${e.message}`, 5000); }
-    await render(); showRecoveryCode();
+    toast('🔑 Keys created');
+    await render();
+    if (await K.bioAvailable()) await bioGuide();
+    if (K.isUnlocked()) keysList();
+    showRecoveryCode();
   };
+}
+
+/** Explain the passkey prompt, then turn on Face ID / Touch ID from a fresh tap (Safari needs the tap). */
+function bioGuide() {
+  return new Promise((done) => {
+    const ios = /iPhone|iPad/.test(navigator.userAgent), chrome = /Chrome|CriOS/.test(navigator.userAgent) && !/Edg/.test(navigator.userAgent);
+    const steps = ios
+      ? ['Tap <b>Turn on</b> below', 'iPhone asks <b>“Save a passkey for Vaulty Keys?”</b> – tap <b>Continue</b>', 'Look at the phone for <b>Face ID</b> (or type your phone passcode)']
+      : chrome
+        ? ['Click <b>Turn on</b> below', 'Chrome asks where to save a <b>passkey</b> – choose <b>iCloud Keychain</b> or <b>this Mac / Chrome profile</b> (not “phone or tablet”)', 'Touch the <b>Touch ID</b> key (or type your Mac password)']
+        : ['Click <b>Turn on</b> below', 'Your Mac asks to <b>save a passkey</b> – click <b>Continue</b>', 'Touch the <b>Touch ID</b> key (or type your Mac password)'];
+    const s = sheet(`<h2 style="margin-top:0">${K.bioName() === 'Face ID' ? '🙂' : '👆'} Turn on ${K.bioName()}</h2>
+      <p class="small muted" style="margin-top:-6px">A <b>passkey</b> is just your ${K.bioName()} saved for Vaulty – no new password to remember.</p>
+      <ol class="small" style="line-height:1.7;padding-left:20px">${steps.map((x) => `<li>${x}</li>`).join('')}</ol>
+      <div id="bgErr"></div>
+      <button class="btn block" id="bgGo">Turn on ${K.bioName()}</button>
+      <button class="btn ghost block" data-x style="margin-top:8px">Not now</button>`);
+    s.classList.add('keys');
+    s.querySelector('[data-x]').onclick = () => { s.close(); done(false); };
+    $('#bgGo', s).onclick = async () => {
+      const b = $('#bgGo', s); b.disabled = true; b.textContent = 'Waiting for ' + K.bioName() + '…';
+      try { await K.addBio(OD); s.close(); toast(`✅ ${K.bioName()} is on`); done(true); }
+      catch (e) {
+        b.disabled = false; b.textContent = 'Try again';
+        const hint = e.name === 'NotAllowedError'
+          ? (ios ? 'It was cancelled or blocked. Check <b>Settings → your name → iCloud → Passwords</b> (Keychain) is <b>on</b>, then try again.' : 'It was cancelled or blocked. In the passkey window choose <b>iCloud Keychain</b> or <b>this device</b>, then touch Touch ID.')
+          : e.name === 'InvalidStateError' ? 'A passkey already exists on this device – tap Try again and pick it.' : esc(e.message);
+        $('#bgErr', s).innerHTML = `<div class="note small" style="margin-bottom:10px">${hint}</div>`;
+      }
+    };
+  });
 }
 
 /** Make a new recovery code and help the user keep it (email to self / copy / print). */
@@ -2409,7 +2443,7 @@ function keysList() {
   if (!K.hasCode()) { const ban = $('#bioBan'); ban.insertAdjacentHTML('afterend', `<button class="folder" id="rcBan" style="margin-bottom:10px;width:100%"><span style="font-size:24px">🧾</span><div class="grow"><b>Get a recovery code</b><div class="small muted">So you can get in even if you forget your password</div></div>›</button>`); $('#rcBan').onclick = () => { $('#rcBan').remove(); showRecoveryCode(); }; }
   if (!K.thisDeviceHasBio()) K.bioAvailable().then((ok) => { const ban = $('#bioBan'); if (!ok || !ban) return;
     ban.innerHTML = `<button class="folder" id="bioOn" style="margin-bottom:10px;width:100%"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>Turn on ${K.bioName()} here</b><div class="small muted">Open Keys with ${K.bioName()} or your device passcode</div></div>›</button>`;
-    $('#bioOn').onclick = async () => { try { await K.addBio(OD); toast(`✅ ${K.bioName()} is on`); ban.innerHTML = ''; } catch (e) { if (e.name !== 'NotAllowedError') toast(e.message, 4500); } }; });
+    $('#bioOn').onclick = async () => { if (await bioGuide()) ban.innerHTML = ''; }; });
   $('#kAdd').onclick = () => editKey(null);
   if ($('#kAdd2')) $('#kAdd2').onclick = () => editKey(null);
   if ($('#kImp')) $('#kImp').onclick = importKeys;
@@ -2424,7 +2458,7 @@ function keysList() {
     $('#m1', s).onclick = () => { s.close(); importKeys(); };
     $('#m3', s).onclick = () => { s.close(); K.lock(); render(); };
     $('#m5', s).onclick = () => { if (K.hasCode() && !confirm('Make a new code? The old one will stop working.')) return; s.close(); showRecoveryCode(); };
-    $('#m4', s).onclick = async () => { if (K.thisDeviceHasBio()) return toast(`${K.bioName()} already unlocks Keys here`); try { await K.addBio(OD); toast(`✅ ${K.bioName()} is on`); s.close(); keysList(); } catch (e) { if (e.name !== 'NotAllowedError') toast(e.message, 4500); } };
+    $('#m4', s).onclick = async () => { if (K.thisDeviceHasBio()) return toast(`${K.bioName()} already unlocks Keys here`); s.close(); if (await bioGuide()) keysList(); };
     $('#m2', s).onclick = async () => {
       const a = prompt('New recovery password (at least 8 characters)'); if (!a) return;
       if (a.length < 8) return toast('Use at least 8 characters');
