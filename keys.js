@@ -54,6 +54,7 @@ async function writeFile(OD, wraps = S.file?.wraps || []) {
   S.file = f;
 }
 async function pwWrap(pw) {
+  if (!S.dkRaw) { const e = new Error('Enter your master password first'); e.name = 'NeedPw'; throw e; }
   const salt = crypto.getRandomValues(new Uint8Array(16));
   return { type: 'pw', salt: b64(salt), iter: ITER, ...(await seal(await deriveKey(pw, salt, ITER), S.dkRaw)) };
 }
@@ -150,6 +151,39 @@ export async function unlockBio(OD) {
   S.data = JSON.parse(td.decode(await open_(S.dk, S.file))); touch();
   LSset('keysCred', credId);
 }
+// ---------------------------------------------------------------- Face ID on this device (after the master password once)
+// The data key is kept on THIS device only, as a non-exportable key in the browser's protected storage.
+// Face ID / Touch ID (via the phone's passkey prompt – Apple Passwords or Bitwarden both work) guards it.
+const IDB = () => new Promise((res, rej) => { const r = indexedDB.open('vaulty-keys', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const idb = async (mode, fn) => { const db = await IDB(); return new Promise((res, rej) => { const tx = db.transaction('k', mode); const q = fn(tx.objectStore('k')); tx.oncomplete = () => res(q?.result); tx.onerror = () => rej(tx.error); }); };
+const idbGet = (k) => idb('readonly', (st) => st.get(k));
+const idbSet = (k, v) => idb('readwrite', (st) => st.put(v, k));
+const idbDel = (k) => idb('readwrite', (st) => st.delete(k));
+export const hasRaw = () => !!S.dkRaw;
+export async function quickAvailable() { try { return !!(await idbGet('device')); } catch { return false; } }
+/** Turn on Face ID for this device. Needs the master password to have been used in this session. */
+export async function enableQuick() {
+  if (!S.dkRaw) { const e = new Error('Enter your master password first'); e.name = 'NeedPw'; throw e; }
+  const c = await navigator.credentials.create({ publicKey: {
+    rp: { name: 'Vaulty Keys', id: location.hostname },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Vaulty Keys', displayName: 'Vaulty Keys' },
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
+    timeout: 60000,
+  } });
+  const key = await crypto.subtle.importKey('raw', S.dkRaw, 'AES-GCM', false, ['encrypt', 'decrypt']); // can never be read back out
+  await idbSet('device', { credId: b64u(new Uint8Array(c.rawId)), key, added: new Date().toISOString() });
+}
+export async function quickUnlock(OD) {
+  const d = await idbGet('device'); if (!d) throw new Error('Face ID is not on for this device');
+  await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'required', timeout: 60000, allowCredentials: [{ type: 'public-key', id: unb64u(d.credId) }] } });
+  await loadFile(OD);
+  let data; try { data = JSON.parse(td.decode(await open_(d.key, S.file))); } catch { await idbDel('device'); throw new Error('Keys changed – unlock once with your master password'); }
+  S.dk = d.key; S.dkRaw = null; S.data = data; touch();
+}
+export async function disableQuick() { await idbDel('device'); }
+
 // ---------------------------------------------------------------- recovery code (a second spare key you can email / print)
 const CODE_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const normCode = (c) => String(c).toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/O/g, '0').replace(/I/g, '1');
@@ -159,7 +193,7 @@ export function newCode() {
 }
 export const hasCode = () => (S.file?.wraps || []).some((w) => w.type === 'code');
 export async function setRecoveryCode(OD, code) {
-  if (!S.dk) throw new Error('Unlock first');
+  if (!S.dkRaw) { const e = new Error('Enter your master password first'); e.name = 'NeedPw'; throw e; }
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const w = { type: 'code', salt: b64(salt), iter: 200000, added: new Date().toISOString(), ...(await seal(await deriveKey(normCode(code), salt, 200000), S.dkRaw)) };
   await loadFile(OD).catch(() => {});

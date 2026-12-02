@@ -2317,14 +2317,15 @@ route('keys', async () => {
 
 function keysSetup() {
   app.innerHTML = `<div class="hero" style="padding-top:30px"><div style="font-size:54px">🔑</div><h1>Passwords & Cards</h1>
-    <p class="muted">Bank details, card numbers, PINs and logins – opened with <b>${K.bioName()}</b> or your phone passcode – only you.</p></div>
+    <p class="muted">Bank details, card numbers, PINs and logins – locked with your master password, opened with ${K.bioName()}.</p></div>
     <div class="card">
-      <div class="field"><label>Create a recovery password</label><input id="mp1" type="password" autocomplete="new-password" placeholder="At least 8 characters"></div>
+      <div class="field"><label>Create a master password</label><input id="mp1" type="password" autocomplete="new-password" placeholder="At least 8 characters"></div>
       <div class="field"><label>Type it again</label><input id="mp2" type="password" autocomplete="new-password"></div>
-      <div class="note small" style="margin:10px 0">Day to day you'll open Keys with <b>${K.bioName()}</b> (or your phone passcode). This password is only the spare key – for a new phone or if ${K.bioName()} stops working. ⚠️ Write it down somewhere safe: <b>if you lose both, nobody can recover your keys</b>.</div>
-      <button class="btn block" id="mpGo">Next: turn on ${K.bioName()}</button>
+      <div class="note small" style="margin:10px 0">You type it once on each device to turn on ${K.bioName()} – after that ${K.bioName()} opens Keys. ⚠️ Write it down safely: <b>if it's forgotten, only your recovery code can open Keys</b>.</div>
+      <button class="btn block" id="mpGo">Create & lock</button>
     </div>
     <p class="small muted" style="text-align:center">🔒 Encrypted on this device (AES-256) before it is saved to OneDrive › Apps › Vaulty. Never sent to the AI, never in search.</p>`;
+  addEyes();
   $('#mpGo').onclick = async () => {
     const a = $('#mp1').value, b = $('#mp2').value;
     if (a.length < 8) return toast('Use at least 8 characters');
@@ -2333,40 +2334,46 @@ function keysSetup() {
     try { await K.create(OD, a); } catch (e) { toast(e.message); $('#mpGo').disabled = false; $('#mpGo').textContent = 'Try again'; return; }
     toast('🔑 Keys created');
     await render();
-    if (await K.bioAvailable()) await bioGuide();
-    if (K.isUnlocked()) keysList();
+    if (await K.bioAvailable()) await quickGuide();
     showRecoveryCode();
   };
 }
 
-/** Explain the passkey prompt, then turn on Face ID / Touch ID from a fresh tap (Safari needs the tap). */
-function bioGuide() {
+/** Add a 👁 show/hide button to password boxes so you can check what you typed. */
+function addEyes(root = app) {
+  root.querySelectorAll('input[type=password]:not([data-eyed])').forEach((inp) => {
+    inp.dataset.eyed = '1';
+    const w = document.createElement('div'); w.className = 'pwwrap'; inp.parentNode.insertBefore(w, inp); w.appendChild(inp);
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'pweye'; b.textContent = '👁'; b.title = 'Show password';
+    b.onclick = () => { const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; b.textContent = show ? '🙈' : '👁'; b.title = show ? 'Hide password' : 'Show password'; inp.focus(); };
+    w.appendChild(b);
+  });
+}
+
+/** Ask for the master password if this session was opened with Face ID (some changes need it). */
+async function needMaster() {
+  if (K.hasRaw()) return true;
+  const pw = prompt('Enter your master password'); if (!pw) return false;
+  try { await K.unlock(OD, pw); return true; } catch (e) { toast(e.message); return false; }
+}
+
+/** One tap to turn on Face ID / Touch ID for this device (iPhone needs a fresh tap for it). */
+function quickGuide() {
   return new Promise((done) => {
-    const ios = /iPhone|iPad/.test(navigator.userAgent), chrome = /Chrome|CriOS/.test(navigator.userAgent) && !/Edg/.test(navigator.userAgent);
-    const steps = ios
-      ? ['Tap <b>Turn on</b> below', 'If iPhone offers <b>Bitwarden</b>, tap <b>Other options</b> / <b>Save another way</b> and pick <b>Passwords</b> (Apple) – Bitwarden can\'t unlock Keys', 'Tap <b>Continue</b> and look at the phone for <b>Face ID</b> (or type your phone passcode)']
-      : chrome
-        ? ['Click <b>Turn on</b> below', 'Chrome asks where to save a <b>passkey</b> – choose <b>iCloud Keychain</b> or <b>Google Password Manager</b> (not Bitwarden, not “phone or tablet”)', 'Touch the <b>Touch ID</b> key (or type your Mac password)']
-        : ['Click <b>Turn on</b> below', 'Your Mac asks to <b>save a passkey</b> – click <b>Continue</b>', 'Touch the <b>Touch ID</b> key (or type your Mac password)'];
-    const s = sheet(`<h2 style="margin-top:0">${K.bioName() === 'Face ID' ? '🙂' : '👆'} Turn on ${K.bioName()}</h2>
-      <p class="small muted" style="margin-top:-6px">A <b>passkey</b> is just your ${K.bioName()} saved for Vaulty – no new password to remember.</p>
-      <ol class="small" style="line-height:1.7;padding-left:20px">${steps.map((x) => `<li>${x}</li>`).join('')}</ol>
-      <div id="bgErr"></div>
-      <button class="btn block" id="bgGo">Turn on ${K.bioName()}</button>
+    const s = sheet(`<h2 style="margin-top:0">${K.bioName() === 'Face ID' ? '🙂' : '👆'} Use ${K.bioName()} from now on?</h2>
+      <p class="small" style="margin-top:-4px">Next time, open Keys with ${K.bioName()} instead of typing your master password.</p>
+      <p class="small muted">Your ${/iPhone|iPad/.test(navigator.userAgent) ? 'iPhone' : 'Mac'} may show a <b>“Save passkey”</b> box – that's just how it lets apps use ${K.bioName()}. Tap <b>Continue</b> (Apple Passwords or Bitwarden – either is fine).</p>
+      <div id="qgErr"></div>
+      <button class="btn block" id="qgGo">Turn on ${K.bioName()}</button>
       <button class="btn ghost block" data-x style="margin-top:8px">Not now</button>`);
     s.classList.add('keys');
     s.querySelector('[data-x]').onclick = () => { s.close(); done(false); };
-    $('#bgGo', s).onclick = async () => {
-      const b = $('#bgGo', s); b.disabled = true; b.textContent = 'Waiting for ' + K.bioName() + '…';
-      try { await K.addBio(OD); s.close(); toast(`✅ ${K.bioName()} is on`); done(true); }
+    $('#qgGo', s).onclick = async () => {
+      const b = $('#qgGo', s); b.disabled = true; b.textContent = 'Waiting…';
+      try { await K.enableQuick(); s.close(); toast(`✅ ${K.bioName()} is on for this device`); done(true); if (location.hash.startsWith('#/keys') && K.isUnlocked()) keysList(); }
       catch (e) {
         b.disabled = false; b.textContent = 'Try again';
-        const hint = e.name === 'NoPRF'
-          ? `That passkey was saved in an app that can't unlock Keys (like <b>Bitwarden</b>). Open Bitwarden and delete the <b>“Vaulty Keys”</b> passkey, then tap Try again and choose <b>${ios ? 'Passwords (Apple)' : 'iCloud Keychain'}</b>.${ios ? ' Tip: in <b>Settings → General → AutoFill & Passwords</b> keep <b>Passwords</b> on.' : ''}`
-          : e.name === 'NotAllowedError'
-          ? (ios ? 'It was cancelled or blocked. Check <b>Settings → your name → iCloud → Passwords</b> (Keychain) is <b>on</b>, then try again.' : 'It was cancelled or blocked. In the passkey window choose <b>iCloud Keychain</b> or <b>this device</b>, then touch Touch ID.')
-          : e.name === 'InvalidStateError' ? 'A passkey already exists on this device – tap Try again and pick it.' : esc(e.message);
-        $('#bgErr', s).innerHTML = `<div class="note small" style="margin-bottom:10px">${hint}</div>`;
+        $('#qgErr', s).innerHTML = `<div class="note small" style="margin-bottom:10px">${e.name === 'NotAllowedError' ? 'It was cancelled. Tap Try again, then Continue and Face ID.' : esc(e.message)}</div>`;
       }
     };
   });
@@ -2378,7 +2385,7 @@ async function showRecoveryCode() {
   try { await K.setRecoveryCode(OD, code); } catch (e) { return toast(e.message); }
   const me = LS.get('me') || {};
   const mail = me.mail || me.userPrincipalName || '';
-  const body = `Vaulty Keys – recovery code\n\n${code}\n\nUse it in Vaulty › Keys › "Forgot? Use recovery code" if Face ID and your recovery password don't work.\nKeep this email private. Made ${new Date().toLocaleDateString('en-GB')}.`;
+  const body = `Vaulty Keys – recovery code\n\n${code}\n\nUse it in Vaulty › Keys › "Forgot? Use recovery code" if you forget your master password.\nKeep this email private. Made ${new Date().toLocaleDateString('en-GB')}.`;
   const s = sheet(`<h2 style="margin-top:0">🧾 Your recovery code</h2>
     <p class="small muted" style="margin-top:-6px">If you forget your password, this code opens Keys. Keep it somewhere only you can reach.</p>
     <div class="card" style="text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:20px;font-weight:700;letter-spacing:1px;user-select:all">${code.replace(/-/g, '-<wbr>')}</div>
@@ -2392,34 +2399,35 @@ async function showRecoveryCode() {
 }
 
 async function keysUnlock() {
-  const bio = K.passkeys().length && await K.bioAvailable();
-  app.innerHTML = `<div class="hero" style="padding-top:50px"><div style="font-size:54px">🔒</div><h1>Keys are locked</h1><p class="muted">${bio ? `Use ${K.bioName()} or your phone passcode` : 'Enter your recovery password'}</p></div>
-    ${bio ? `<button class="btn block" id="bioB" style="height:58px;font-size:17px">${K.bioName() === 'Face ID' ? '🙂' : '👆'} Unlock with ${K.bioName()}</button>
-      <button class="btn ghost block" id="usePw" style="margin-top:10px">Use recovery password</button>` : ''}
-    <form class="card" id="ulF" autocomplete="off" ${bio ? 'hidden' : ''} style="margin-top:12px"><div class="field"><input id="mp" type="password" autocomplete="current-password" placeholder="Recovery password"></div>
+  const quick = await K.quickAvailable();
+  app.innerHTML = `<div class="hero" style="padding-top:50px"><div style="font-size:54px">🔒</div><h1>Keys are locked</h1><p class="muted">${quick ? `Use ${K.bioName()}` : 'Enter your master password'}</p></div>
+    ${quick ? `<button class="btn block" id="bioB" style="height:58px;font-size:17px">${K.bioName() === 'Face ID' ? '🙂' : '👆'} Unlock with ${K.bioName()}</button>
+      <button class="btn ghost block" id="usePw" style="margin-top:10px">Use master password</button>` : ''}
+    <form class="card" id="ulF" autocomplete="off" ${quick ? 'hidden' : ''} style="margin-top:12px"><div class="field"><input id="mp" type="password" autocomplete="current-password" placeholder="Master password"></div>
     <button class="btn block" id="ulB">Unlock</button></form>
     <button class="pill" id="forgot" style="display:block;margin:14px auto 0">Forgot password? Use recovery code</button>
     <p class="small muted" style="text-align:center">Locks again after 5 minutes, or when you leave the app.</p>`;
+  addEyes();
   $('#forgot').onclick = async () => {
     const c = prompt('Type your recovery code (from your email or the printed paper)'); if (!c) return;
     try {
       await K.unlockCode(OD, c);
-      const p = prompt('Unlocked ✔︎  Now choose a NEW recovery password (at least 8 characters)');
-      if (p && p.length >= 8) { await K.changePassword(OD, p); toast('🔁 New password saved'); }
+      const p = prompt('Unlocked ✔︎  Now choose a NEW master password (at least 8 characters)');
+      if (p && p.length >= 8) { await K.changePassword(OD, p); toast('🔁 New master password saved'); }
       render();
     } catch (e) { toast(e.message, 4000); }
   };
-  const bioGo = async () => {
-    const b = $('#bioB'); b.disabled = true;
-    try { await K.unlockBio(OD); render(); }
-    catch (err) { b.disabled = false; if (err.name !== 'NotAllowedError' && err.name !== 'AbortError') toast(err.message, 4500); }
-  };
-  if (bio) { $('#bioB').onclick = bioGo; $('#usePw').onclick = () => { $('#ulF').hidden = false; $('#usePw').hidden = true; $('#mp').focus(); }; }
+  if (quick) {
+    $('#bioB').onclick = async () => { const b = $('#bioB'); b.disabled = true; try { await K.quickUnlock(OD); render(); } catch (err) { b.disabled = false; if (err.name !== 'NotAllowedError' && err.name !== 'AbortError') toast(err.message, 4500); } };
+    $('#usePw').onclick = () => { $('#ulF').hidden = false; $('#usePw').hidden = true; $('#mp').focus(); };
+  }
   $('#ulF').onsubmit = async (e) => {
     e.preventDefault(); const b = $('#ulB'); b.disabled = true; b.textContent = 'Unlocking…';
-    try { await K.unlock(OD, $('#mp').value); render(); } catch (err) { toast(err.message); b.disabled = false; b.textContent = 'Unlock'; $('#mp').select(); }
+    try { await K.unlock(OD, $('#mp').value); } catch (err) { toast(err.message); b.disabled = false; b.textContent = 'Unlock'; $('#mp').select(); return; }
+    await render();
+    if (!(await K.quickAvailable()) && await K.bioAvailable()) quickGuide();
   };
-  if (!bio) setTimeout(() => $('#mp')?.focus(), 100);
+  if (!quick) setTimeout(() => $('#mp')?.focus(), 100);
 }
 
 function keysList() {
@@ -2442,19 +2450,19 @@ function keysList() {
   app.querySelectorAll('[data-kk]').forEach((b) => (b.onclick = () => { keysFilter.kind = b.dataset.kk; keysList(); }));
   app.querySelectorAll('[data-ke]').forEach((b) => (b.onclick = () => openKey(b.dataset.ke)));
   $('#kLock').onclick = () => { K.lock(); render(); };
-  if (!K.hasCode()) { const ban = $('#bioBan'); ban.insertAdjacentHTML('afterend', `<button class="folder" id="rcBan" style="margin-bottom:10px;width:100%"><span style="font-size:24px">🧾</span><div class="grow"><b>Get a recovery code</b><div class="small muted">So you can get in even if you forget your password</div></div>›</button>`); $('#rcBan').onclick = () => { $('#rcBan').remove(); showRecoveryCode(); }; }
-  if (!K.thisDeviceHasBio()) K.bioAvailable().then((ok) => { const ban = $('#bioBan'); if (!ok || !ban) return;
-    ban.innerHTML = `<button class="folder" id="bioOn" style="margin-bottom:10px;width:100%"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>Turn on ${K.bioName()} here</b><div class="small muted">Open Keys with ${K.bioName()} or your device passcode</div></div>›</button>`;
-    $('#bioOn').onclick = async () => { if (await bioGuide()) ban.innerHTML = ''; }; });
+  if (!K.hasCode()) { const ban = $('#bioBan'); ban.insertAdjacentHTML('afterend', `<button class="folder" id="rcBan" style="margin-bottom:10px;width:100%"><span style="font-size:24px">🧾</span><div class="grow"><b>Get a recovery code</b><div class="small muted">So you can get in even if you forget your password</div></div>›</button>`); $('#rcBan').onclick = async () => { if (!(await needMaster())) return; $('#rcBan').remove(); showRecoveryCode(); }; }
+  Promise.all([K.quickAvailable(), K.bioAvailable()]).then(([on, ok]) => { const ban = $('#bioBan'); if (on || !ok || !ban) return;
+    ban.innerHTML = `<button class="folder" id="bioOn" style="margin-bottom:10px;width:100%"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>Turn on ${K.bioName()} here</b><div class="small muted">Open Keys with ${K.bioName()} instead of typing your password</div></div>›</button>`;
+    $('#bioOn').onclick = async () => { if (await needMaster() && await quickGuide()) ban.innerHTML = ''; }; });
   $('#kAdd').onclick = () => editKey(null);
   if ($('#kAdd2')) $('#kAdd2').onclick = () => editKey(null);
   if ($('#kImp')) $('#kImp').onclick = importKeys;
   $('#kMenu').onclick = () => {
     const s = sheet(`<h2 style="margin-top:0">Keys</h2><div class="list">
       <button class="folder" id="m1"><span style="font-size:24px">📥</span><div class="grow"><b>Import from a document</b><div class="small muted">Word, Excel, CSV, text – read on this device</div></div>›</button>
-      <button class="folder" id="m4"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>${K.thisDeviceHasBio() ? `${K.bioName()} is on for this device` : `Turn on ${K.bioName()} on this device`}</b><div class="small muted">${K.passkeys().map((w) => w.device).join(', ') || 'No devices yet'}</div></div>›</button>
+      <button class="folder" id="m4"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>${K.bioName()} on this device</b><div class="small muted" id="m4s">…</div></div>›</button>
       <button class="folder" id="m5"><span style="font-size:24px">🧾</span><div class="grow"><b>${K.hasCode() ? 'Make a new recovery code' : 'Get a recovery code'}</b><div class="small muted">Email it to yourself or print it – opens Keys if you forget the password</div></div>›</button>
-      <button class="folder" id="m2"><span style="font-size:24px">🔁</span><div class="grow"><b>Change recovery password</b></div>›</button>
+      <button class="folder" id="m2"><span style="font-size:24px">🔁</span><div class="grow"><b>Change master password</b></div>›</button>
       <button class="folder" id="m6"><span style="font-size:24px">👁</span><div class="grow"><b>${LS.get('keysHide', false) ? 'Show passwords openly' : 'Hide passwords until tapped'}</b><div class="small muted">Now: ${LS.get('keysHide', false) ? 'hidden as •••• until you tap 👁' : 'shown openly once Keys is unlocked'}</div></div>›</button>
       <button class="folder" id="m3"><span style="font-size:24px">🔒</span><div class="grow"><b>Lock now</b></div>›</button>
       <button class="folder" id="m7"><span style="font-size:24px">🧹</span><div class="grow"><b style="color:var(--red)">Delete all entries</b><div class="small muted">Start Keys fresh – then import your tidy file again</div></div>›</button></div>`);
@@ -2466,13 +2474,18 @@ function keysList() {
       try { await K.saveEntries(OD, []); s.close(); toast('🧹 Keys emptied'); keysList(); } catch (e) { toast(e.message); }
     };
     $('#m6', s).onclick = () => { LS.set('keysHide', !LS.get('keysHide', false)); s.close(); toast(LS.get('keysHide') ? 'Passwords hidden until tapped' : 'Passwords shown openly'); };
-    $('#m5', s).onclick = () => { if (K.hasCode() && !confirm('Make a new code? The old one will stop working.')) return; s.close(); showRecoveryCode(); };
-    $('#m4', s).onclick = async () => { if (K.thisDeviceHasBio()) return toast(`${K.bioName()} already unlocks Keys here`); s.close(); if (await bioGuide()) keysList(); };
+    K.quickAvailable().then((on) => { const el = $('#m4s', s); if (el) el.textContent = on ? 'On – tap to turn off' : 'Off – tap to turn on'; });
+    $('#m5', s).onclick = async () => { if (K.hasCode() && !confirm('Make a new code? The old one will stop working.')) return; if (!(await needMaster())) return; s.close(); showRecoveryCode(); };
+    $('#m4', s).onclick = async () => {
+      if (await K.quickAvailable()) { if (!confirm(`Turn off ${K.bioName()} on this device? You'll type your master password instead.`)) return; await K.disableQuick(); s.close(); toast(`${K.bioName()} turned off here`); keysList(); return; }
+      s.close(); if (await needMaster()) await quickGuide();
+    };
     $('#m2', s).onclick = async () => {
-      const a = prompt('New recovery password (at least 8 characters)'); if (!a) return;
+      if (!(await needMaster())) return;
+      const a = prompt('New master password (at least 8 characters)'); if (!a) return;
       if (a.length < 8) return toast('Use at least 8 characters');
-      if (prompt('Type the new recovery password again') !== a) return toast('They didn\'t match – nothing changed');
-      try { await K.changePassword(OD, a); toast('🔁 Recovery password changed'); s.close(); } catch (e) { toast(e.message); }
+      if (prompt('Type the new master password again') !== a) return toast('They didn\'t match – nothing changed');
+      try { await K.changePassword(OD, a); toast('🔁 Master password changed'); s.close(); } catch (e) { toast(e.message); }
     };
   };
 }
