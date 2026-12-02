@@ -2433,7 +2433,7 @@ function keysList() {
     <div id="bioBan"></div>
     <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="kq" placeholder="Search banks, cards, apps…" value="${esc(keysFilter.q)}" autocomplete="off"></div>
     <div class="seg" style="margin:10px 0">${[['all', 'All'], ['bank', 'Banks'], ['login', 'Logins']].map(([k, l]) => `<button data-kk="${k}" class="${keysFilter.kind === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    ${!all.length ? `<div class="card" style="text-align:center"><div style="font-size:40px">📥</div><b>Bring in your notes</b><p class="small muted">Pick your Word / text file with bank and login details – Vaulty reads it on this device and locks everything.</p><button class="btn block" id="kImp">Import from a document</button><button class="btn ghost block" id="kAdd2" style="margin-top:8px">Add one manually</button></div>` : ''}
+    ${!all.length ? `<div class="card" style="text-align:center"><div style="font-size:40px">📥</div><b>Bring in your notes</b><p class="small muted">Pick your Word, Excel or text file with bank and login details – Vaulty reads it on this device and locks everything.</p><button class="btn block" id="kImp">Import from a document</button><button class="btn ghost block" id="kAdd2" style="margin-top:8px">Add one manually</button></div>` : ''}
     ${cards.length && keysFilter.kind !== 'login' && !q ? `<h2>Cards</h2><div class="vcards">${cards.map(({ e, s, f, exp }, i) => `<button class="vcard g${(i % 6) + 1}" data-ke="${esc(e.id)}"><span class="ty">${esc(e.title)}</span><span class="nm">${esc(s.name || f.label)}</span><span class="ft"><span class="no">•••• ${esc(digitsOf(f.value).slice(-4))}</span><span>${esc(exp)}</span></span></button>`).join('')}</div>` : ''}
     ${list.length ? `<h2>${keysFilter.kind === 'login' ? 'Logins' : keysFilter.kind === 'bank' ? 'Banks & cards' : 'Everything'}</h2><div class="list">${list.map((e) => `<button class="folder" data-ke="${esc(e.id)}"><span style="font-size:24px">${KICON[e.kind] || '🔐'}</span><div class="grow" style="min-width:0"><b>${esc(e.title)}</b><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(sub(e))}</div></div>›</button>`).join('')}</div>` : all.length ? '<p class="muted" style="text-align:center">Nothing matches</p>' : ''}`;
   const kq = $('#kq'); kq.oninput = () => { keysFilter.q = kq.value; const pos = kq.selectionStart; keysList(); const n = $('#kq'); n.focus(); n.setSelectionRange(pos, pos); };
@@ -2449,7 +2449,7 @@ function keysList() {
   if ($('#kImp')) $('#kImp').onclick = importKeys;
   $('#kMenu').onclick = () => {
     const s = sheet(`<h2 style="margin-top:0">Keys</h2><div class="list">
-      <button class="folder" id="m1"><span style="font-size:24px">📥</span><div class="grow"><b>Import from a document</b><div class="small muted">Word (.docx), text or RTF – read on this device</div></div>›</button>
+      <button class="folder" id="m1"><span style="font-size:24px">📥</span><div class="grow"><b>Import from a document</b><div class="small muted">Word, Excel, CSV, text – read on this device</div></div>›</button>
       <button class="folder" id="m4"><span style="font-size:24px">${K.bioName() === 'Face ID' ? '🙂' : '👆'}</span><div class="grow"><b>${K.thisDeviceHasBio() ? `${K.bioName()} is on for this device` : `Turn on ${K.bioName()} on this device`}</b><div class="small muted">${K.passkeys().map((w) => w.device).join(', ') || 'No devices yet'}</div></div>›</button>
       <button class="folder" id="m5"><span style="font-size:24px">🧾</span><div class="grow"><b>${K.hasCode() ? 'Make a new recovery code' : 'Get a recovery code'}</b><div class="small muted">Email it to yourself or print it – opens Keys if you forget the password</div></div>›</button>
       <button class="folder" id="m2"><span style="font-size:24px">🔁</span><div class="grow"><b>Change recovery password</b></div>›</button>
@@ -2529,11 +2529,11 @@ function editKey(eid) {
 }
 
 function importKeys() {
-  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.docx,.txt,.rtf,.md,text/plain';
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.docx,.xlsx,.xlsm,.xls,.csv,.tsv,.txt,.rtf,.md,.numbers,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   inp.onchange = async () => {
     const file = inp.files[0]; if (!file) return;
     let found;
-    try { found = K.parseNotes(await K.fileLines(file)); } catch (e) { return toast('Could not read that file: ' + e.message); }
+    try { found = await K.readFile(file); } catch (e) { return toast('Could not read that file: ' + e.message); }
     if (!found.length) return toast('No details found in that file');
     const existing = new Set(K.entries().map((e) => e.title.toLowerCase()));
     const s = sheet(`<h2 style="margin-top:0">Found ${found.length} entries</h2><p class="small muted" style="margin-top:-6px">Read on this device from “${esc(file.name)}”. Untick anything you don't want. You can edit any of them later.</p>

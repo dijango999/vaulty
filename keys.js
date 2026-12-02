@@ -190,6 +190,85 @@ function rtfToText(s) {
   return s.replace(/\\par[d]?/g, '\n').replace(/\{\\\*[^{}]*\}/g, '').replace(/\\'([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
     .replace(/\\[a-z]+-?\d* ?/gi, '').replace(/[{}]/g, '');
 }
+// ---------------------------------------------------------------- spreadsheets (.xlsx / .csv)
+const colIdx = (ref) => { let n = 0; for (const ch of ref.replace(/\d+/g, '')) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; };
+async function xlsxSheets(file) {
+  const { unzipSync } = await import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js');
+  const z = unzipSync(new Uint8Array(await file.arrayBuffer()), { filter: (f) => /^xl\/(sharedStrings|workbook)\.xml$|^xl\/worksheets\/sheet\d+\.xml$|^xl\/_rels\/workbook\.xml\.rels$/.test(f.name) });
+  const X = (n) => z[n] ? new DOMParser().parseFromString(td.decode(z[n]), 'application/xml') : null;
+  const all = (doc, tag) => [...doc.getElementsByTagNameNS('*', tag)];
+  const shared = X('xl/sharedStrings.xml') ? all(X('xl/sharedStrings.xml'), 'si').map((si) => all(si, 't').map((t) => t.textContent).join('')) : [];
+  const wb = X('xl/workbook.xml'), rels = X('xl/_rels/workbook.xml.rels');
+  const target = {}; if (rels) for (const r of all(rels, 'Relationship')) target[r.getAttribute('Id')] = 'xl/' + r.getAttribute('Target').replace(/^\/?xl\//, '');
+  const sheets = wb ? all(wb, 'sheet').map((sh) => ({ name: sh.getAttribute('name'), path: target[sh.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') || sh.getAttribute('r:id')] })) : [];
+  if (!sheets.length) Object.keys(z).filter((n) => /worksheets\/sheet/.test(n)).sort().forEach((p, i) => sheets.push({ name: 'Sheet' + (i + 1), path: p }));
+  return sheets.filter((sh) => z[sh.path]).map((sh) => {
+    const rows = [];
+    for (const r of all(X(sh.path), 'row')) {
+      const row = [];
+      for (const c of all(r, 'c')) {
+        const t = c.getAttribute('t'), v = all(c, 'v')[0]?.textContent ?? '';
+        row[colIdx(c.getAttribute('r') || 'A')] = t === 's' ? shared[+v] ?? '' : t === 'inlineStr' ? all(c, 't').map((x) => x.textContent).join('') : v;
+      }
+      rows.push([...row].map((x) => (x ?? '').toString().trim()));
+    }
+    return { name: sh.name, rows };
+  });
+}
+function csvRows(text) {
+  const rows = []; let row = [], cell = '', q = false;
+  const sep = (text.split('\n')[0].match(/;/g) || []).length > (text.split('\n')[0].match(/,/g) || []).length ? ';' : ',';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') q = false; else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep || ch === '\t') { row.push(cell.trim()); cell = ''; }
+    else if (ch === '\n') { row.push(cell.trim()); rows.push(row); row = []; cell = ''; }
+    else if (ch !== '\r') cell += ch;
+  }
+  if (cell || row.length) { row.push(cell.trim()); rows.push(row); }
+  return rows;
+}
+const excelDate = (n) => { const d = new Date(Math.round((n - 25569) * 86400000)); return String(d.getUTCMonth() + 1).padStart(2, '0') + '/' + String(d.getUTCFullYear()).slice(2); };
+/** A table → entries. With a header row: one entry per row. Without: falls back to reading it like notes. */
+export function parseTable(rows, sheetName = '') {
+  rows = rows.filter((r) => r.some((c) => c));
+  if (!rows.length) return [];
+  const width = Math.max(...rows.map((r) => r.length));
+  const head = rows[0];
+  const looksHeader = width >= 2 && head.filter((c) => c).length >= 2 && head.every((c) => !c || (/[a-z]/i.test(c) && c.length <= 40 && !/@|\d{4,}/.test(c)))
+    && head.some((c) => /name|user|login|email|pass|pin|card|account|bank|site|url|website|service|title|number|iban/i.test(c));
+  if (!looksHeader) {                                    // "Label | Value" sheets or free text → treat as notes
+    const lines = rows.map((r) => { const c = r.filter((x) => x); return c.length === 2 && !/:\s*$/.test(c[0]) ? `${c[0]} : ${c[1]}` : c.join('  '); });
+    return parseNotes(sheetName && !/^sheet\d*$/i.test(sheetName) ? [sheetName, ...lines] : lines);
+  }
+  const titleCol = (() => { const pref = [/^(name|title|service|bank|account name|website|site)$/i, /name|title|bank|service|site|website|url/i]; for (const p of pref) { const i = head.findIndex((c) => p.test(c)); if (i >= 0) return i; } return 0; })();
+  const out = [];
+  for (const r of rows.slice(1)) {
+    if (!r.some((c) => c)) continue;
+    let title = r[titleCol] || r.find((c) => c) || 'Untitled';
+    if (/url|site|website/i.test(head[titleCol] || '')) title = title.replace(/^https?:\/\/(www\.)?/, '').replace(/\/.*$/, '');
+    const fields = [];
+    head.forEach((h, i) => {
+      let v = (r[i] || '').trim(); if (!v || i === titleCol && !/url|site/i.test(h)) return;
+      if (/exp|valid/i.test(h) && /^\d{5}(\.\d+)?$/.test(v)) v = excelDate(+v);
+      fields.push(field(h || 'Column ' + (i + 1), v));
+    });
+    if (!fields.length) continue;
+    const e = { id: id(), title, sections: [{ name: '', fields }], updated: new Date().toISOString() };
+    e.kind = kindOf(e); out.push(e);
+  }
+  return out;
+}
+/** Any supported file → entries. */
+export async function readFile(file) {
+  const n = file.name.toLowerCase();
+  if (/\.xlsx$|\.xlsm$/.test(n)) return (await xlsxSheets(file)).flatMap((sh) => parseTable(sh.rows, sh.name));
+  if (/\.xls$/.test(n)) throw new Error('This is an old Excel file (.xls). In Excel choose File › Save As › .xlsx, then import that.');
+  if (/\.numbers$/.test(n)) throw new Error('Numbers files can\'t be read – in Numbers choose File › Export To › Excel, then import that.');
+  if (/\.(csv|tsv)$/.test(n)) return parseTable(csvRows(await file.text()));
+  return parseNotes(await fileLines(file));
+}
 export async function fileLines(file) {
   if (/\.docx$/i.test(file.name)) return docxLines(file);
   const t = await file.text();
