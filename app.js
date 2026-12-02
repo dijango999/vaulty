@@ -25,7 +25,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 42;
+const APP_BUILD = 44;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -2305,7 +2305,7 @@ async function copySecret(v, label) {
   clipTimer = setTimeout(() => { if (document.hasFocus()) navigator.clipboard.writeText(' ').catch(() => {}); }, 30000);
 }
 addEventListener('keys-locked', () => { document.querySelectorAll('.sheet-bg.keys').forEach((s) => s.close()); if (location.hash.startsWith('#/keys')) render(); });
-const keysFilter = { q: '', kind: 'all' };
+const keysFilter = { q: '', kind: LS.get('keysTab', 'bank') === 'login' ? 'login' : 'bank' };
 
 route('keys', async () => {
   app.innerHTML = '<div class="splash" style="position:static;min-height:60dvh"><div class="spin"></div></div>';
@@ -2431,24 +2431,49 @@ async function keysUnlock() {
   if (!quick) setTimeout(() => $('#mp')?.focus(), 100);
 }
 
+// ---- Keys archive: expired cards go out of sight automatically; anything can be archived by hand
+function expOf(sec) {
+  const f = sec.fields.find((x) => /exp|valid|validity/i.test(x.label)); if (!f) return null;
+  const all = [...String(f.value).matchAll(/(\d{1,2})\s*[\/.\-]\s*(\d{2,4})/g)]; if (!all.length) return null;
+  const m = all[all.length - 1]; const mo = +m[1]; let y = +m[2]; if (y < 100) y += 2000;
+  if (mo < 1 || mo > 12 || y < 1990 || y > 2100) return null;
+  return new Date(y, mo, 0, 23, 59, 59);   // end of that month
+}
+const secExpired = (sec) => { const d = expOf(sec); return !!d && d < new Date(); };
+const secArchived = (sec) => (sec.archived ?? secExpired(sec));
+/** Whole entry archived: by hand, or every section that has a date has expired and there is nothing else in it. */
+function entryArchived(e) {
+  if (e.archived != null) return e.archived;
+  const dated = e.sections.filter((s) => expOf(s));
+  return dated.length > 0 && dated.length === e.sections.length && dated.every(secArchived);
+}
+async function saveKey(e) { e.updated = new Date().toISOString(); const list = K.entries().map((x) => (x.id === e.id ? e : x)); await K.saveEntries(OD, list); }
+
 function keysList() {
   const all = K.entries();
   const q = keysFilter.q.toLowerCase().trim();
-  const match = (e) => (keysFilter.kind === 'all' || (keysFilter.kind === 'bank' ? e.kind !== 'login' : e.kind === 'login'))
+  const isBank = (e) => e.kind === 'bank' || e.kind === 'card';
+  const match = (e) => (q ? true : (keysFilter.kind === 'bank' ? isBank(e) : !isBank(e)))
     && (!q || (e.title + ' ' + e.sections.map((s) => s.name + ' ' + s.fields.map((f) => f.label + ' ' + (f.secret ? '' : f.value)).join(' ')).join(' ')).toLowerCase().includes(q));
-  const list = all.filter(match).sort((a, b) => (a.kind === 'login') - (b.kind === 'login') || a.title.localeCompare(b.title));
-  const cards = all.flatMap((e) => e.sections.flatMap((s) => s.fields.filter((f) => f.kind === 'card').map((f) => ({ e, s, f, exp: s.fields.find((x) => /exp|valid/i.test(x.label))?.value || '' }))));
-  const sub = (e) => { const u = e.sections.flatMap((s) => s.fields).find((f) => !f.secret && /user|email|login|customer id/i.test(f.label)); return u ? u.value : e.sections.map((s) => s.name).filter(Boolean).join(' · ') || `${e.sections.reduce((n, s) => n + s.fields.length, 0)} items`; };
+  const showArc = !!keysFilter.archive;
+  const arcCount = all.filter(entryArchived).length, oldCards = all.filter((e) => !entryArchived(e)).reduce((n, e) => n + e.sections.filter(secArchived).length, 0);
+  const list = all.filter(match).filter((e) => showArc ? (entryArchived(e) || e.sections.some(secArchived)) : !entryArchived(e)).sort((a, b) => (a.kind === 'login') - (b.kind === 'login') || a.title.localeCompare(b.title));
+  const cards = showArc ? [] : all.filter((e) => !entryArchived(e)).flatMap((e) => e.sections.filter((s) => !secArchived(s)).flatMap((s) => s.fields.filter((f) => f.kind === 'card').map((f) => ({ e, s, f, exp: s.fields.find((x) => /exp|valid/i.test(x.label))?.value || '' }))));
+  const sub = (e) => { const u = e.sections.flatMap((s) => s.fields).find((f) => !f.secret && /user|email|login|customer id/i.test(f.label)); return u ? u.value : e.sections.filter((s) => !secArchived(s)).map((s) => s.name).filter(Boolean).join(' · ') || `${e.sections.reduce((n, s) => n + s.fields.length, 0)} items`; };
   app.innerHTML = `<div class="top"><div class="grow"><h1 style="margin:0">Keys</h1><div class="small muted">${all.length} saved · 🔒 encrypted</div></div>
       <button class="iconbtn" id="kAdd" title="Add">＋</button><button class="iconbtn" id="kMenu" title="More">⋯</button><button class="iconbtn" id="kLock" title="Lock">🔒</button></div>
     <div id="bioBan"></div>
     <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="kq" placeholder="Search banks, cards, apps…" value="${esc(keysFilter.q)}" autocomplete="off"></div>
-    <div class="seg" style="margin:10px 0">${[['all', 'All'], ['bank', 'Banks'], ['login', 'Logins']].map(([k, l]) => `<button data-kk="${k}" class="${keysFilter.kind === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="seg" style="margin:10px 0">${[['bank', `🏦 Banks & cards · ${all.filter((e) => isBank(e) && !entryArchived(e)).length}`], ['login', `🔐 Passwords · ${all.filter((e) => !isBank(e) && !entryArchived(e)).length}`]].map(([k, l]) => `<button data-kk="${k}" class="${keysFilter.kind === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${!all.length ? `<div class="card" style="text-align:center"><div style="font-size:40px">📥</div><b>Bring in your notes</b><p class="small muted">Pick your Word, Excel or text file with bank and login details – Vaulty reads it on this device and locks everything.</p><button class="btn block" id="kImp">Import from a document</button><button class="btn ghost block" id="kAdd2" style="margin-top:8px">Add one manually</button></div>` : ''}
-    ${cards.length && keysFilter.kind !== 'login' && !q ? `<h2>Cards</h2><div class="vcards">${cards.map(({ e, s, f, exp }, i) => `<button class="vcard g${(i % 6) + 1}" data-ke="${esc(e.id)}"><span class="ty">${esc(e.title)}</span><span class="nm">${esc(s.name || f.label)}</span><span class="ft"><span class="no">•••• ${esc(digitsOf(f.value).slice(-4))}</span><span>${esc(exp)}</span></span></button>`).join('')}</div>` : ''}
-    ${list.length ? `<h2>${keysFilter.kind === 'login' ? 'Logins' : keysFilter.kind === 'bank' ? 'Banks & cards' : 'Everything'}</h2><div class="list">${list.map((e) => `<button class="folder" data-ke="${esc(e.id)}"><span style="font-size:24px">${KICON[e.kind] || '🔐'}</span><div class="grow" style="min-width:0"><b>${esc(e.title)}</b><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(sub(e))}</div></div>›</button>`).join('')}</div>` : all.length ? '<p class="muted" style="text-align:center">Nothing matches</p>' : ''}`;
+    ${cards.length && keysFilter.kind === 'bank' && !q ? `<h2>Cards</h2><div class="vcards">${cards.map(({ e, s, f, exp }, i) => `<button class="vcard g${(i % 6) + 1}" data-ke="${esc(e.id)}"><span class="ty">${esc(e.title)}</span><span class="nm">${esc(s.name || f.label)}</span><span class="ft"><span class="no">•••• ${esc(digitsOf(f.value).slice(-4))}</span><span>${esc(exp)}</span></span></button>`).join('')}</div>` : ''}
+    ${showArc ? `<div class="row" style="margin:14px 0 4px"><button class="pill" id="arcBack">‹ Back</button><h2 style="margin:0">🗄 Archive</h2></div><p class="small muted" style="margin-top:4px">Expired cards and things you archived. Open one to see it or restore it.</p>` : ''}
+    ${list.length ? `${showArc ? '' : q ? '<h2>Results</h2>' : keysFilter.kind === 'bank' ? '<h2>Banks</h2>' : ''}<div class="list">${list.map((e) => `<button class="folder" data-ke="${esc(e.id)}"><span style="font-size:24px">${KICON[e.kind] || '🔐'}</span><div class="grow" style="min-width:0"><b>${esc(e.title)}</b><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${showArc && !entryArchived(e) ? `${e.sections.filter(secArchived).length} old card${e.sections.filter(secArchived).length > 1 ? 's' : ''}` : esc(sub(e))}</div></div>›</button>`).join('')}</div>` : all.length ? `<p class="muted" style="text-align:center">${showArc ? 'Nothing archived yet' : 'Nothing matches'}</p>` : ''}
+    ${!showArc && (arcCount || oldCards) ? `<button class="folder" id="arcOpen" style="width:100%;margin-top:16px"><span style="font-size:24px">🗄</span><div class="grow"><b>Archive</b><div class="small muted">${[arcCount ? `${arcCount} entr${arcCount > 1 ? 'ies' : 'y'}` : '', oldCards ? `${oldCards} old card${oldCards > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</div></div>›</button>` : ''}`;
+  if ($('#arcOpen')) $('#arcOpen').onclick = () => { keysFilter.archive = true; keysList(); };
+  if ($('#arcBack')) $('#arcBack').onclick = () => { keysFilter.archive = false; keysList(); };
   const kq = $('#kq'); kq.oninput = () => { keysFilter.q = kq.value; const pos = kq.selectionStart; keysList(); const n = $('#kq'); n.focus(); n.setSelectionRange(pos, pos); };
-  app.querySelectorAll('[data-kk]').forEach((b) => (b.onclick = () => { keysFilter.kind = b.dataset.kk; keysList(); }));
+  app.querySelectorAll('[data-kk]').forEach((b) => (b.onclick = () => { keysFilter.kind = b.dataset.kk; LS.set('keysTab', b.dataset.kk); keysList(); }));
   app.querySelectorAll('[data-ke]').forEach((b) => (b.onclick = () => openKey(b.dataset.ke)));
   $('#kLock').onclick = () => { K.lock(); render(); };
   if (!K.hasCode()) { const ban = $('#bioBan'); ban.insertAdjacentHTML('afterend', `<button class="folder" id="rcBan" style="margin-bottom:10px;width:100%"><span style="font-size:24px">🧾</span><div class="grow"><b>Get a recovery code</b><div class="small muted">So you can get in even if you forget your password</div></div>›</button>`); $('#rcBan').onclick = async () => { if (!(await needMaster())) return; $('#rcBan').remove(); showRecoveryCode(); }; }
@@ -2495,14 +2520,36 @@ function keysList() {
 function openKey(eid) {
   const e = K.entries().find((x) => x.id === eid); if (!e) return;
   const shown = new Set();
-  const draw = () => {
-    s.querySelector('.kbody').innerHTML = e.sections.map((sec, si) => `${sec.name ? `<div class="ksec">${esc(sec.name)}</div>` : ''}
-      <div class="kgroup">${sec.fields.map((f, fi) => { const k = si + '.' + fi, hide = f.secret && LS.get('keysHide', false), open = !hide || shown.has(k); const val = f.kind === 'card' ? fmtCard(f.value) : f.value; return `<div class="krow">
+  const secHtml = (sec, si, old) => `<div class="ksec row" style="justify-content:space-between"><span>${esc(sec.name || (old ? 'Card' : ''))}${old && expOf(sec) ? ` · <span style="color:var(--red);text-transform:none">${secExpired(sec) ? 'expired' : 'archived'}</span>` : ''}</span>
+      ${e.sections.length > 1 || old ? `<button class="pill" data-arc="${si}" style="font-size:12px;padding:4px 10px">${old ? '↩︎ Restore' : '🗄 Archive'}</button>` : ''}</div>
+      <div class="kgroup" ${old ? 'style="opacity:.75"' : ''}>${sec.fields.map((f, fi) => { const k = si + '.' + fi, hide = f.secret && LS.get('keysHide', false), open = !hide || shown.has(k); const val = f.kind === 'card' ? fmtCard(f.value) : f.value; return `<div class="krow">
         <div class="grow" style="min-width:0"><div class="kl">${esc(f.label)}</div><div class="kv ${f.kind === 'card' || /^[\d\s+-]+$/.test(f.value) ? 'mono' : ''}">${esc(open ? val : maskVal(f))}</div></div>
         ${f.secret && LS.get('keysHide', false) ? `<button class="kbtn" data-show="${k}" title="${open ? 'Hide' : 'Show'}">${open ? '🙈' : '👁'}</button>` : ''}
-        <button class="kbtn" data-copy="${k}" title="Copy">📋</button></div>`; }).join('')}</div>`).join('');
+        ${f.history?.length ? `<button class="kbtn" data-hist="${k}" title="Older values">🕘</button>` : ''}
+        <button class="kbtn" data-copy="${k}" title="Copy">📋</button></div>
+        ${f.history?.length && histOpen.has(k) ? `<div class="khist">${f.history.map((h, hi) => `<div class="krow" style="padding-left:28px"><div class="grow" style="min-width:0"><div class="kl">Old ${esc(f.label.toLowerCase())} · used until ${esc(fmtDate(h.until))}</div><div class="kv mono" style="font-size:15px;opacity:.8">${esc(h.value)}</div></div><button class="kbtn" data-hcopy="${k}.${hi}" title="Copy">📋</button></div>`).join('')}</div>` : ''}`; }).join('')}</div>`;
+  const histOpen = new Set();
+  const draw = () => {
+    const whole = entryArchived(e);
+    const cur = e.sections.map((sec, si) => [sec, si]).filter(([sec]) => whole || !secArchived(sec));
+    const old = whole ? [] : e.sections.map((sec, si) => [sec, si]).filter(([sec]) => secArchived(sec));
+    s.querySelector('.kbody').innerHTML = (whole ? `<div class="note small" style="margin-bottom:8px">🗄 This is in the archive${e.archived == null ? ' because its card has expired' : ''}.</div>` : '')
+      + cur.map(([sec, si]) => secHtml(sec, si, false)).join('')
+      + (old.length ? `<details style="margin-top:14px"><summary class="small muted" style="cursor:pointer;padding:6px 2px">🗄 ${old.length} old / expired card${old.length > 1 ? 's' : ''} – tap to see</summary>${old.map(([sec, si]) => secHtml(sec, si, true)).join('')}</details>` : '')
+      + `<button class="btn ghost block" id="kArcAll" style="margin-top:16px">${whole ? '↩︎ Restore from archive' : '🗄 Move to archive'}</button>`;
     s.querySelectorAll('[data-show]').forEach((b) => (b.onclick = () => { const k = b.dataset.show; shown.has(k) ? shown.delete(k) : shown.add(k); draw(); }));
     s.querySelectorAll('[data-copy]').forEach((b) => (b.onclick = () => { const [si, fi] = b.dataset.copy.split('.').map(Number); const f = e.sections[si].fields[fi]; copySecret(f.kind === 'card' ? digitsOf(f.value) : f.value, f.label); }));
+    s.querySelectorAll('[data-hist]').forEach((b) => (b.onclick = () => { const k = b.dataset.hist; histOpen.has(k) ? histOpen.delete(k) : histOpen.add(k); draw(); }));
+    s.querySelectorAll('[data-hcopy]').forEach((b) => (b.onclick = () => { const [si, fi, hi] = b.dataset.hcopy.split('.').map(Number); const f = e.sections[si].fields[fi]; copySecret(f.history[hi].value, 'Old ' + f.label.toLowerCase()); }));
+    s.querySelectorAll('[data-arc]').forEach((b) => (b.onclick = async () => {
+      const sec = e.sections[+b.dataset.arc]; sec.archived = !secArchived(sec);
+      try { await saveKey(e); toast(sec.archived ? '🗄 Moved to archive' : '↩︎ Restored'); draw(); keysList(); } catch (err) { toast(err.message); }
+    }));
+    $('#kArcAll', s).onclick = async () => {
+      e.archived = !entryArchived(e);
+      if (!e.archived) e.sections.forEach((sec) => { if (secExpired(sec) && sec.archived == null) sec.archived = false; });  // restoring an expired card: keep it visible
+      try { await saveKey(e); toast(e.archived ? '🗄 Moved to archive' : '↩︎ Restored'); s.close(); keysList(); } catch (err) { toast(err.message); }
+    };
   };
   const s = sheet(`<div class="row" style="margin-bottom:8px"><span style="font-size:28px">${KICON[e.kind] || '🔐'}</span><div class="grow"><b style="font-size:20px">${esc(e.title)}</b></div><button class="iconbtn" id="kEd" title="Edit">✎</button><button class="iconbtn" data-x>✕</button></div><div class="kbody"></div>`);
   s.classList.add('keys');
@@ -2541,6 +2588,15 @@ function editKey(eid) {
   s.querySelector('#kSave').onclick = async () => {
     if (!e.title.trim()) return toast('Give it a name');
     e.sections = e.sections.map((x) => ({ ...x, fields: x.fields.filter((f) => f.label.trim() || f.value.trim()) })).filter((x) => x.fields.length);
+    // remember old values: a changed field keeps what it was before (newest first)
+    if (orig) {
+      const before = new Map(); orig.sections.forEach((sec) => sec.fields.forEach((f) => before.set(sec.name + '\u0001' + f.label.trim().toLowerCase(), f)));
+      const today = new Date().toISOString().slice(0, 10);
+      e.sections.forEach((sec) => sec.fields.forEach((f) => {
+        const o = before.get(sec.name + '\u0001' + f.label.trim().toLowerCase());
+        if (o && o.value && o.value !== f.value) f.history = [{ value: o.value, until: today }, ...(o.history || [])].filter((h, i, arr) => h.value !== f.value && arr.findIndex((x) => x.value === h.value) === i).slice(0, 10);
+      }));
+    }
     e.updated = new Date().toISOString();
     const list = K.entries().filter((x) => x.id !== e.id); list.push(e);
     try { await K.saveEntries(OD, list); toast('🔒 Saved'); s.close(); keysList(); } catch (err) { toast(err.message); }
