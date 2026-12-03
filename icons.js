@@ -85,7 +85,7 @@ const MAP = {
   '🗄': 'archive', '🗄️': 'archive', '🫙': 'archive', '🗑': 'trash', '🗑️': 'trash', '🧨': 'trash', '📖': 'book', '📚': 'book',
   '🖼️': 'image', '🖼': 'image', '📷': 'camera', '📸': 'camera', '🏠': 'home', '🏡': 'home', '👁': 'eye', '👁️': 'eye', '🙈': 'eyeoff',
   '📋': 'copy', '📥': 'inbox', '📁': 'folder', '📂': 'folder', '🗂️': 'layers', '🗂': 'layers', '🌍': 'globe', '🌎': 'globe', '🌏': 'globe',
-  '🔑': 'key', '🎉': 'check', '✅': 'check', '🔔': 'bell', '🔕': 'belloff', '🤔': 'help', '❔': 'help', '❓': 'help', '🏷️': 'tag', '🏷': 'tag',
+  '🔑': 'key', '🎉': 'check', '✅': 'check:ok', '🔔': 'bell', '🔕': 'belloff', '🤔': 'help', '❔': 'help', '❓': 'help', '🏷️': 'tag', '🏷': 'tag',
   '📌': 'pin', '🧩': 'usercheck', '📎': 'clip', '🔄': 'refresh', '🔁': 'refresh', '🚗': 'car', '🏍️': 'bike', '🏍': 'bike', '📅': 'calendar',
   '🔗': 'link', '⚠️': 'alert', '⚠': 'alert', '💰': 'wallet', '💳': 'card', '🏦': 'bank', '🔌': 'plug', '🙂': 'face', '👆': 'finger',
   '🟥': 'dot', '🟧': 'dot', '🟨': 'dot', '⏸': 'pause', '⏸️': 'pause', '🪶': 'feather', '☰': 'menu', '🏙️': 'building', '🏙': 'building',
@@ -110,7 +110,7 @@ function convertText(node) {
   const frag = document.createDocumentFragment(); let last = 0, m;
   while ((m = RE.exec(t))) {
     if (m.index > last) frag.appendChild(document.createTextNode(t.slice(last, m.index)));
-    const span = document.createElement('span'); span.className = 'icw'; span.innerHTML = icon(MAP[m[1]]); frag.appendChild(span);
+    const [nm, cl] = MAP[m[1]].split(':'); const span = document.createElement('span'); span.className = 'icw' + (cl ? ' ' + cl : ''); span.innerHTML = icon(nm); frag.appendChild(span);
     last = m.index + m[0].length;
   }
   if (last < t.length) frag.appendChild(document.createTextNode(t.slice(last)));
