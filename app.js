@@ -26,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 51;
+const APP_BUILD = 52;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -1903,6 +1903,49 @@ route('photo', async () => {
   };
 });
 
+/** Show what was found, let the user tick options / help sort, then run the copy. */
+function reviewFiles(files, box, run) {
+  const dups = findDuplicates(files);
+  const already = new Set([...vault.docs.map((d) => d.source?.id), ...(vault.pending || []).map((p) => p.src?.id)].filter(Boolean));
+  const items = files.map((f) => ({ f, c: classify(f, vault.people, vault.settings?.rules || {}) }));
+  const opts = { media: false, dups: false };
+  const pick = () => items.filter(({ f, c }) => !already.has(f.id) && (!c.skip || (opts.media && c.media)) && (opts.dups || !dups.has(f.path)));
+  const sum = () => {
+    const list = pick(); const byCat = {}; const byP = {};
+    list.forEach(({ c }) => { byCat[c.category || 'other'] = (byCat[c.category || 'other'] || 0) + 1; const pn = person(c.personId)?.name || 'Household'; byP[pn] = (byP[pn] || 0) + 1; });
+    const mb = (list.reduce((a, x) => a + (x.f.size || 0), 0) / 1048576).toFixed(0);
+    box.innerHTML = `<div class="card"><b>${files.length} files found</b> · ${already.size ? already.size + ' already in Vaulty · ' : ''}${dups.size ? `<a href="#" id="seeDup">${dups.size} duplicate copies</a>` : '0 duplicates'} · ${items.filter((x) => x.c.skip).length} videos/audio/system files
+      <label class="row small" style="margin-top:10px"><input type="checkbox" id="o_d" ${opts.dups ? 'checked' : ''}> Include duplicate copies</label>
+      <label class="row small"><input type="checkbox" id="o_m" ${opts.media ? 'checked' : ''}> Include videos, audio & design files</label>
+      <h2>Will copy ${list.length} files (${mb} MB)</h2>
+      <table class="mini">${CATEGORIES.filter((c) => byCat[c.id]).map((c) => `<tr><td>${c.icon} ${esc(catLabel(c.id))}</td><td>${byCat[c.id]}</td></tr>`).join('')}</table>
+      <h2>By person</h2><table class="mini">${Object.entries(byP).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</table>
+      ${(() => { const u = list.filter(({ c }) => isUnsure(c) && !c.reviewed); return u.length ? `<div class="note" style="margin-top:14px">🤔 <b>${u.length} files are unclear</b> – no name in the file or unknown type.<br><button class="btn" id="helpSort" style="margin-top:8px">Help sort them (2 min)</button> <span class="small muted">or copy now and sort later</span></div>` : ''; })()}
+      <div style="height:14px"></div><button class="btn block" id="go">📥 Copy ${list.length} files into Vaulty</button>
+      <p class="tiny muted">You can leave this screen open; if it stops, tap Scan again and it continues where it left off.</p></div>`;
+    $('#o_d').onchange = (e) => { opts.dups = e.target.checked; sum(); };
+    const sd = $('#seeDup'); if (sd) sd.onclick = (e) => { e.preventDefault(); const gs = duplicateGroups(files); sheet(`<b style="font-size:19px">📑 ${dups.size} duplicate copies</b><p class="small muted">Same file saved under different names or in different folders. Only the first one is copied (tick “Include duplicate copies” to keep them all).</p><div class="list">${gs.slice(0, 80).map((g) => `<div class="card small"><b>✓ ${esc(g.keep.path)}</b>${g.copies.map((c) => `<div class="muted" style="word-break:break-all">＝ ${esc(c.path)}</div>`).join('')}</div>`).join('')}</div>`); };
+    $('#o_m').onchange = (e) => { opts.media = e.target.checked; sum(); };
+    $('#go').onclick = () => run(list, box);
+    const hs = $('#helpSort');
+    if (hs) hs.onclick = () => {
+      const u = list.filter(({ c }) => isUnsure(c) && !c.reviewed);
+      sortHelper(u.map(({ f, c }) => ({ id: f.id, title: f.path.split('/').pop(), sub: f.path, thumb: () => OD.sourceThumb(f), personId: c.personId, category: c.category, ref: c })), {
+    title: 'Help sort unclear files', canSkip: true,
+    onDone: (rows) => {
+      for (const r of rows) {
+        const c = r.ref; c.reviewed = true;
+        if (r.skip) { const it = items.find((x) => x.c === c); if (it) { it.c.skip = true; it.c.skipReason = 'skipped by you'; } continue; }
+        if (r.touched) { c.personId = r.personId; c.category = r.category; c.type = typeForCategory(c.type, r.category); c.typeFromFolder = false; }
+      }
+      toast('Thanks – sorted ✔︎'); sum();
+    },
+      });
+    };
+  };
+  sum();
+}
+
 // ---------------------------------------------------------------- IMPORT (copy from existing OneDrive folder – read only)
 route('import', async () => {
   const src = LS.get('sourceFolder', vault.settings?.sourceFolder || CONFIG.defaultSourceFolder);
@@ -1913,7 +1956,33 @@ route('import', async () => {
    <div class="field"><label>Folder in your OneDrive to copy from</label>
      <button class="folder" id="pickF"><span style="font-size:26px">📁</span><div class="grow"><b id="srcName">${esc(src.split('/').pop() || 'OneDrive')}</b><div class="small muted" id="srcPath">${esc(src ? 'OneDrive › ' + src.split('/').join(' › ') : 'Tap to choose')}</div></div><span class="small" style="color:var(--pri);font-weight:700">Change ›</span></button>
      <input id="srcF" type="hidden" value="${esc(src)}"></div>
-   <button class="btn block" id="scan">🔍 Scan folder</button><div id="imp" style="margin-top:14px"></div>`}`;
+   <button class="btn block" id="scan">🔍 Scan OneDrive folder</button>
+   <div class="orline"><span>or</span></div>
+   <label class="folder" style="cursor:pointer"><span style="font-size:26px">💻</span><div class="grow"><b>A folder on this ${/iPhone|iPad|Android/.test(navigator.userAgent) ? 'phone' : 'computer'}</b><div class="small muted">${/iPhone|iPad|Android/.test(navigator.userAgent) ? 'Pick files from the Files app (select all inside a folder)' : 'e.g. a folder on your MacBook – all sub-folders included'}</div></div><span class="small" style="color:var(--pri);font-weight:700">Choose ›</span>
+     <input type="file" id="localF" multiple ${/iPhone|iPad|Android/.test(navigator.userAgent) ? '' : 'webkitdirectory directory'} hidden></label>
+   <div id="imp" style="margin-top:14px"></div>`}`;
+  const lf = $('#localF');
+  if (lf) lf.onchange = () => {
+    const box = $('#imp');
+    const ymd = (t) => new Date(t).toISOString().slice(0, 10);
+    const files = [...lf.files].filter((f) => !/^\.|\/\./.test(f.webkitRelativePath || f.name) && !/\.(ds_store|ini|tmp|lnk)$/i.test(f.name)).map((file) => {
+      const path = file.webkitRelativePath || file.name;
+      return { id: `local:${path}:${file.size}`, path, size: file.size, modified: ymd(file.lastModified || Date.now()), hash: '', local: file };
+    });
+    if (!files.length) return (box.innerHTML = '<div class="note">No files found in that folder.</div>');
+    box.scrollIntoView({ behavior: 'smooth' });
+    (async () => {
+      // same size → compare contents, so only true copies count as duplicates
+      const bySize = new Map(); files.forEach((f) => { const k = f.size + '|' + extOf(f.path).toLowerCase(); bySize.set(k, [...(bySize.get(k) || []), f]); });
+      const check = [...bySize.values()].filter((g) => g.length > 1).flat();
+      for (const [i, f] of check.entries()) {
+        box.innerHTML = `<span class="spin"></span> Checking for duplicates… ${i + 1}/${check.length}`;
+        try { const h = await crypto.subtle.digest('SHA-256', await f.local.arrayBuffer()); f.hash = 'sha:' + [...new Uint8Array(h)].slice(0, 16).map((x) => x.toString(16).padStart(2, '0')).join(''); } catch {}
+      }
+      files.forEach((f) => { if (!f.hash) f.hash = 'u:' + f.id; });   // unique size → can't be a copy
+      reviewFiles(files, box, runLocalImport);
+    })();
+  };
   const b = $('#scan'); if (!b) return;
   const showSrc = (p) => { $('#srcF').value = p; $('#srcName').textContent = p.split('/').pop() || 'OneDrive'; $('#srcPath').textContent = 'OneDrive › ' + (p ? p.split('/').join(' › ') : '(everything)'); };
   $('#pickF').onclick = () => pickFolder($('#srcF').value.trim(), (p) => { showSrc(p); LS.set('sourceFolder', p); $('#imp').innerHTML = ''; });
@@ -1924,44 +1993,7 @@ route('import', async () => {
       box.innerHTML = '<span class="spin"></span> Finding folder…';
       path = await OD.resolveSourcePath(path); showSrc(path); LS.set('sourceFolder', path);
       const files = await OD.scanSource(path, (n) => (box.innerHTML = `<span class="spin"></span> Found ${n} files…`));
-      const dups = findDuplicates(files);
-      const already = new Set([...vault.docs.map((d) => d.source?.id), ...(vault.pending || []).map((p) => p.src?.id)].filter(Boolean));
-      const items = files.map((f) => ({ f, c: classify(f, vault.people, vault.settings?.rules || {}) }));
-      const opts = { media: false, dups: false };
-      const pick = () => items.filter(({ f, c }) => !already.has(f.id) && (!c.skip || (opts.media && c.media)) && (opts.dups || !dups.has(f.path)));
-      const sum = () => {
-        const list = pick(); const byCat = {}; const byP = {};
-        list.forEach(({ c }) => { byCat[c.category || 'other'] = (byCat[c.category || 'other'] || 0) + 1; const pn = person(c.personId)?.name || 'Household'; byP[pn] = (byP[pn] || 0) + 1; });
-        const mb = (list.reduce((a, x) => a + (x.f.size || 0), 0) / 1048576).toFixed(0);
-        box.innerHTML = `<div class="card"><b>${files.length} files found</b> · ${already.size ? already.size + ' already in Vaulty · ' : ''}${dups.size ? `<a href="#" id="seeDup">${dups.size} duplicate copies</a>` : '0 duplicates'} · ${items.filter((x) => x.c.skip).length} videos/audio/system files
-          <label class="row small" style="margin-top:10px"><input type="checkbox" id="o_d" ${opts.dups ? 'checked' : ''}> Include duplicate copies</label>
-          <label class="row small"><input type="checkbox" id="o_m" ${opts.media ? 'checked' : ''}> Include videos, audio & design files</label>
-          <h2>Will copy ${list.length} files (${mb} MB)</h2>
-          <table class="mini">${CATEGORIES.filter((c) => byCat[c.id]).map((c) => `<tr><td>${c.icon} ${esc(catLabel(c.id))}</td><td>${byCat[c.id]}</td></tr>`).join('')}</table>
-          <h2>By person</h2><table class="mini">${Object.entries(byP).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</table>
-          ${(() => { const u = list.filter(({ c }) => isUnsure(c) && !c.reviewed); return u.length ? `<div class="note" style="margin-top:14px">🤔 <b>${u.length} files are unclear</b> – no name in the file or unknown type.<br><button class="btn" id="helpSort" style="margin-top:8px">Help sort them (2 min)</button> <span class="small muted">or copy now and sort later</span></div>` : ''; })()}
-          <div style="height:14px"></div><button class="btn block" id="go">📥 Copy ${list.length} files into Vaulty</button>
-          <p class="tiny muted">You can leave this screen open; if it stops, tap Scan again and it continues where it left off.</p></div>`;
-        $('#o_d').onchange = (e) => { opts.dups = e.target.checked; sum(); };
-        const sd = $('#seeDup'); if (sd) sd.onclick = (e) => { e.preventDefault(); const gs = duplicateGroups(files); sheet(`<b style="font-size:19px">📑 ${dups.size} duplicate copies</b><p class="small muted">Same file saved under different names or in different folders. Only the first one is copied (tick “Include duplicate copies” to keep them all).</p><div class="list">${gs.slice(0, 80).map((g) => `<div class="card small"><b>✓ ${esc(g.keep.path)}</b>${g.copies.map((c) => `<div class="muted" style="word-break:break-all">＝ ${esc(c.path)}</div>`).join('')}</div>`).join('')}</div>`); };
-        $('#o_m').onchange = (e) => { opts.media = e.target.checked; sum(); };
-        $('#go').onclick = () => runImport(list, box);
-        const hs = $('#helpSort');
-        if (hs) hs.onclick = () => {
-          const u = list.filter(({ c }) => isUnsure(c) && !c.reviewed);
-          sortHelper(u.map(({ f, c }) => ({ id: f.id, title: f.path.split('/').pop(), sub: f.path, thumb: () => OD.sourceThumb(f), personId: c.personId, category: c.category, ref: c })), {
-            title: 'Help sort unclear files', canSkip: true,
-            onDone: (rows) => {
-              for (const r of rows) {
-                const c = r.ref; c.reviewed = true;
-                if (r.skip) { const it = items.find((x) => x.c === c); if (it) { it.c.skip = true; it.c.skipReason = 'skipped by you'; } continue; }
-                if (r.touched) { c.personId = r.personId; c.category = r.category; c.type = typeForCategory(c.type, r.category); c.typeFromFolder = false; }
-              }
-              toast('Thanks – sorted ✔︎'); sum();
-            },
-          });
-        };
-      };
+      reviewFiles(files, box, runImport);
       sum();
     } catch (e) { box.innerHTML = `<div class="note">Could not open that folder: ${esc(e.message)}<br>Tap the folder above to choose it.</div>`; if (e.status === 404) pickFolder('', (p) => { showSrc(p); LS.set('sourceFolder', p); box.innerHTML = ''; }); }
     b.disabled = false;
@@ -2045,6 +2077,60 @@ async function runImport(list, box) {
     <button class="btn ghost" id="chkLocks" style="margin-bottom:8px">🔑 Check for password-protected PDFs</button><br>
     <a class="btn" href="#/">Open my vault</a></div>`;
   $('#chkLocks').onclick = findLockedPdfs;
+}
+
+/** Copy files picked from this computer / phone into Apps/Vaulty (sorted, clearly named). Originals untouched. */
+async function runLocalImport(list, box) {
+  const t0 = Date.now();
+  list.forEach((x) => { if (x.c.category === 'property') x.c.property = propName(x.f.path); });
+  const named = list.map((x) => ({ x, title: titleFor(x.f.path, x.c), sortKey: (x.c.year || '') + (x.f.modified || '') + x.f.path }));
+  numberSeries(named);
+  named.forEach((n) => { n.x.c.title = n.title; });
+  const used = new Set(vault.docs.map((d) => (d.path || '').toLowerCase()));
+  keepAwake();
+  const mb = (list.reduce((s, x) => s + (x.f.size || 0), 0) / 1048576).toFixed(0);
+  box.innerHTML = `<div class="card"><b id="ip">Uploading to OneDrive…</b><div class="progress" style="margin:12px 0"><i id="ib" style="width:0"></i></div><div class="small muted" id="il"></div>
+    <p class="tiny muted">${list.length} files · ${mb} MB. Keep Vaulty open until this finishes – the screen stays on. You can pause and continue later; nothing is uploaded twice.</p><button class="btn light block" id="stop" style="margin-top:8px">Pause</button></div>`;
+  let stop = false; $('#stop').onclick = () => { stop = true; $('#stop').textContent = 'Pausing…'; };
+  let sent = 0, failed = 0, bytes = 0;
+  const total = list.reduce((s, x) => s + (x.f.size || 0), 0) || 1;
+  const queue = [...list];
+  const worker = async () => {
+    while (queue.length && !stop) {
+      const { f, c } = queue.shift();
+      const folder = folderFor(c, c.personId);
+      const ext = extOf(f.path);
+      let name = safeName(c.title) + ext;
+      for (let k = 2; used.has((folder + '/' + name).toLowerCase()); k++) name = safeName(c.title) + ` (${k})` + ext;
+      used.add((folder + '/' + name).toLowerCase());
+      const meta = { name, folder, hash: '', src: { id: f.id, path: f.path }, size: f.size, modified: f.modified, c: { ...c, vehicle: c.vehicle?.name || c.vehicle || null } };
+      try {
+        const it = await OD.upload(`${folder}/${name}`, f.local);
+        const d = addImported(meta, it); d.source = { id: f.id, path: 'This computer › ' + f.path };
+      } catch (e) { failed++; console.warn('upload failed', f.path, e); }
+      sent++; bytes += f.size || 0;
+      $('#ib').style.width = Math.round((bytes / total) * 100) + '%';
+      $('#ip').textContent = `Uploaded ${sent} of ${list.length}${failed ? ` · ${failed} failed` : ''}`;
+      const eta = Math.round(((Date.now() - t0) / bytes) * (total - bytes) / 60000);
+      $('#il').textContent = `${f.path.split('/').pop()}${eta > 0 ? ' · about ' + eta + ' min left' : ''}`;
+      if (sent % 25 === 0) await save();
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  await save();
+  letSleep();
+  if (!stop && !failed) { vault.settings ||= {}; vault.settings.importedAt = new Date().toISOString(); await save(); }
+  markLatest(vault.docs);
+  const toArchive = vault.docs.filter((d) => stat(d) === 'old' && d.itemId && !/\/Old\//.test(d.path || ''));
+  if (toArchive.length) { $('#ip').textContent = `Archiving ${toArchive.length} older copies…`; await archiveFiles(toArchive); }
+  box.innerHTML = `<div class="card" style="text-align:center"><div style="font-size:48px">${stop ? '⏸️' : '🎉'}</div><b>${stop ? 'Paused' : 'All done!'}</b>
+    <p class="muted">${stop ? 'Choose the same folder again any time – files already uploaded are skipped.' : `${sent - failed} documents are in Apps › Vaulty, sorted by person and category.`} Your folder on this ${/iPhone|iPad|Android/.test(navigator.userAgent) ? 'phone' : 'computer'} is unchanged.${failed ? ` ${failed} failed – choose the folder again to retry them.` : ''}</p>
+    ${vault.docs.some((d) => d.unsure) ? `<a class="btn ghost" href="#/review" style="margin-bottom:8px">🤔 Sort ${vault.docs.filter((d) => d.unsure).length} unclear files</a><br>` : ''}
+    <button class="btn ghost" id="chkLocks" style="margin-bottom:8px">🔑 Check for password-protected PDFs</button><br>
+    <button class="btn ghost" id="readNow" style="margin-bottom:8px">📖 Read inside the documents now</button><br>
+    <a class="btn" href="#/">Open my vault</a></div>`;
+  $('#chkLocks').onclick = findLockedPdfs;
+  $('#readNow').onclick = () => readAllContents();
 }
 
 function addImported(meta, it) {

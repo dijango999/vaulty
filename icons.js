@@ -77,6 +77,7 @@ const P = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   layers: '<path d="m12 3.5 9 4.5-9 4.5-9-4.5z"/><path d="m3 12.5 9 4.5 9-4.5M3 16.5l9 4.5 9-4.5"/>',
   receipt: '<path d="M6 3.5h12v17l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5-2 1.5z"/><path d="M9 8h6M9 11.5h6M9 15h3.5"/>',
+  laptop: '<rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2.5 19h19"/>',
   sliders: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
 };
 const MAP = {
@@ -93,7 +94,7 @@ const MAP = {
   '👪': 'users', '👨‍👩‍👧‍👦': 'users', '👥': 'users', '✉️': 'mail', '✉': 'mail', '🕘': 'history', '🪪': 'idcard', '🛂': 'passport', '🚦': 'steering',
   '🛡️': 'shield', '🛡': 'shield', '🩺': 'health', '🎓': 'grad', '💼': 'briefcase', '💍': 'heart', '✈️': 'plane', '✈': 'plane', '🏫': 'school',
   '🎨': 'palette', '✨': 'sparkles', '🧹': 'broom', '🔍': 'search', '🔎': 'search', '🧺': 'layers', '✎': 'pencil', '⚙️': 'sliders', '🚘': 'car',
-  '🏢': 'building', '🏘️': 'home', '💡': 'help', '📍': 'pin', '🧳': 'briefcase', '🕋': 'pin', '📃': 'file', '📜': 'file', '🧑': 'user', '👤': 'user',
+  '🏢': 'building', '🏘️': 'home', '💡': 'help', '📍': 'pin', '🧳': 'briefcase', '🕋': 'pin', '📃': 'file', '📜': 'file', '🧑': 'user', '👤': 'user', '💻': 'laptop', '🖥️': 'laptop', '🖥': 'laptop',
 };
 export const icon = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[name] || P.file}</svg>`;
 const keys = Object.keys(MAP).sort((a, b) => b.length - a.length).map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
