@@ -26,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 58;
+const APP_BUILD = 59;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -118,9 +118,12 @@ async function render() {
 addEventListener('hashchange', render);
 
 // ---------------------------------------------------------------- document list item
+/** "PDF", "JPG", "PNG"… from the file name. */
+const fmtOf = (d) => { const e = (extOf(d.name || '') || '').slice(1).toUpperCase(); return e === 'JPEG' ? 'JPG' : e; };
+const fmtTag = (d) => fmtOf(d) ? `<span class="fmt fmt-${fmtOf(d) === 'PDF' ? 'pdf' : /JPG|PNG|HEIC|WEBP|GIF/.test(fmtOf(d)) ? 'img' : 'doc'}">${fmtOf(d)}</span>` : '';
 function docRow(d, opts = {}) {
   const p = person(d.personId);
-  const sub = [flagOf(d.country) + (p?.name ? ' ' + p.name.split(' ')[0] : ''), TYPES[d.type]?.label, d.vehicle, d.expiryDate ? 'exp ' + fmtDate(d.expiryDate) : d.year].filter((x) => x && String(x).trim()).join(' · ');
+  const sub = [fmtOf(d), flagOf(d.country) + (p?.name ? ' ' + p.name.split(' ')[0] : ''), TYPES[d.type]?.label, d.vehicle, d.expiryDate ? 'exp ' + fmtDate(d.expiryDate) : d.year].filter((x) => x && String(x).trim()).join(' · ');
   return `<div class="doc" data-doc="${esc(d.id)}">
     <div class="thumb${bag.has(d.id) ? ' picked' : ''}" data-pick="${esc(d.id)}" data-thumb="${esc(d.itemId || '')}" data-name="${esc(d.name)}" title="Add to share bag">${docIcon(d)}</div>
     <div class="grow"><div class="t">${esc(d.title)}${badge(d)}</div><div class="s">${esc(sub)}</div></div>
@@ -952,10 +955,10 @@ route('browse', async (kind, arg, arg2) => {
 
 const viewMode = () => LS.get('viewMode', 'list');
 function docTile(d) {
-  return `<div class="tile" data-doc="${esc(d.id)}"><div class="tile-img thumb${bag.has(d.id) ? ' picked' : ''}" data-thumb="${esc(d.itemId || '')}" data-name="${esc(d.name)}"><span class="tile-ic">${docIcon(d)}</span><button class="tile-pick" data-pick="${esc(d.id)}" aria-label="Select">✓</button></div><div class="tile-t">${esc(d.title)}</div><div class="tile-s">${badge(d) || esc(String(d.year || ''))}</div></div>`;
+  return `<div class="tile" data-doc="${esc(d.id)}"><div class="tile-img thumb${bag.has(d.id) ? ' picked' : ''}" data-thumb="${esc(d.itemId || '')}" data-name="${esc(d.name)}"><span class="tile-ic">${docIcon(d)}</span>${fmtTag(d)}<button class="tile-pick" data-pick="${esc(d.id)}" aria-label="Select">✓</button></div><div class="tile-t">${esc(d.title)}</div><div class="tile-s">${badge(d) || esc(String(d.year || ''))}</div></div>`;
 }
 function docLine(d) {
-  return `<div class="line" data-doc="${esc(d.id)}"><span class="thumb line-ic${bag.has(d.id) ? ' picked' : ''}" data-pick="${esc(d.id)}">${docIcon(d)}</span><span class="grow line-t">${esc(d.title)}</span>${badge(d)}<button class="share" data-share="${esc(d.id)}" style="width:32px;height:32px;font-size:15px">⤴︎</button></div>`;
+  return `<div class="line" data-doc="${esc(d.id)}"><span class="thumb line-ic${bag.has(d.id) ? ' picked' : ''}" data-pick="${esc(d.id)}">${docIcon(d)}</span><span class="grow line-t">${esc(d.title)}</span>${fmtTag(d)}${badge(d)}<button class="share" data-share="${esc(d.id)}" style="width:32px;height:32px;font-size:15px">⤴︎</button></div>`;
 }
 function docsHtml(ds) {
   const m = viewMode();
@@ -1801,13 +1804,38 @@ route('ask', async () => {
   $('#msg').onkeydown = (e) => { if (e.key === 'Enter') send(e.target.value); };
   const c = $('#clr'); if (c) c.onclick = () => { state.chat = []; render(); };
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  $('#mic').onclick = () => {
-    if (!SR) return toast('Voice input not supported on this browser');
+  const mic = $('#mic');
+  let recState = null;
+  // record with the microphone and let the AI write it down (works in the iPhone home-screen app)
+  const recordVoice = async () => {
+    if (recState) { recState.stop(); return; }
+    if (!AI.aiEnabled()) return toast('Voice needs AI – connect it in More, or use the 🎤 on your keyboard', 4500);
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast('Allow the microphone for Vaulty (Settings › Safari › Microphone), or use the 🎤 on your keyboard', 5000); }
+    const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find((t) => window.MediaRecorder?.isTypeSupported?.(t)) || '';
+    const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined); const parts = [];
+    rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+    const timer = setTimeout(() => rec.state === 'recording' && rec.stop(), 30000);
+    rec.onstop = async () => {
+      clearTimeout(timer); stream.getTracks().forEach((t) => t.stop()); recState = null; mic.classList.remove('rec');
+      const blob = new Blob(parts, { type: rec.mimeType || type || 'audio/mp4' });
+      if (blob.size < 1500) return toast('Didn\'t hear anything – tap the mic and speak');
+      toast('Writing what you said…', 2500);
+      try { const text = await AI.transcribe(blob); if (text) send(text); else toast('Couldn\'t understand – try again'); }
+      catch (e) { toast(e.message, 4000); }
+    };
+    rec.start(); recState = rec; mic.classList.add('rec');
+    toast('Recording… tap the mic again when you finish', 3000);
+  };
+  mic.onclick = () => {
+    if (recState) return recState.stop();
+    const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+    if (!SR || LS.get('voiceRec') || (standalone && /iPhone|iPad/.test(navigator.userAgent))) return recordVoice();
     const rec = new SR(); rec.lang = LS.get('voiceLang', 'ml-IN'); rec.interimResults = false;
     toast(rec.lang === 'ml-IN' ? 'Listening… (Malayalam)' : 'Listening…', 2000);
     rec.onresult = (e) => send(e.results[0][0].transcript);
-    rec.onerror = (e) => toast('Voice: ' + e.error);
-    rec.start();
+    rec.onerror = (e) => { if (/not-allowed|service-not-allowed|audio-capture|network/.test(e.error)) { LS.set('voiceRec', true); recordVoice(); } else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Voice: ' + e.error); };
+    try { rec.start(); } catch { LS.set('voiceRec', true); recordVoice(); }
   };
 });
 

@@ -161,6 +161,15 @@ Return JSON with:
 }
 
 /** Smart passport-photo spec for anything not in the presets (e.g. "Canada visa"). */
+/** Voice → text (Malayalam, English or Manglish), for when the phone's own speech recognition isn't allowed. */
+export async function transcribe(blob) {
+  if (provider() !== 'gemini') throw new Error('Voice needs the Gemini AI – use the keyboard mic instead');
+  const b64 = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
+  const mime = (blob.type || 'audio/mp4').split(';')[0];
+  const out = await call([{ inline_data: { mime_type: mime, data: b64 } }, { text: 'Write down exactly what is said in this recording, in the language spoken (Malayalam in Malayalam script, English in English). Reply as JSON: {"text": "..."}' }], { json: true, temperature: 0 });
+  return (out.text || out.answer || '').trim();
+}
+
 export async function photoSpec(purpose) {
   const prompt = `Official photo specification for: "${purpose}". Return JSON:
 {"name": short name, "width_mm": number, "height_mm": number, "width_px": number or null, "height_px": number or null,
