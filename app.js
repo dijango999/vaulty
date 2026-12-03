@@ -26,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 52;
+const APP_BUILD = 53;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -1950,7 +1950,7 @@ function reviewFiles(files, box, run) {
 route('import', async () => {
   const src = LS.get('sourceFolder', vault.settings?.sourceFolder || CONFIG.defaultSourceFolder);
   app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><h1 class="grow">Import documents</h1></div>
-   ${vault.settings?.importedAt ? `<div class="note">✓ Your documents were already imported on ${fmtDate(vault.settings.importedAt.slice(0, 10))}. Running it again only copies files that are new in the old folder – nothing is copied twice.</div>` : ''}
+   ${vault.docs.length ? `<div class="note">You have ${vault.docs.length} documents. Add more any time – from the same folder (only new files are copied) or a different one. For single documents, use <b>＋ Add document</b> on Home.</div>` : ''}
    <div class="note teal">Vaulty <b>copies</b> your files into <b>OneDrive › Apps › Vaulty</b>, sorted by person and category. Your existing folder is only read – nothing in it is moved, renamed or changed.</div>
    ${mode() === 'member' ? '<div class="note">Import is done by the vault owner. You are using a shared vault.</div>' : `
    <div class="field"><label>Folder in your OneDrive to copy from</label>
@@ -2176,7 +2176,7 @@ route('more', async (sub) => {
    <h2>Vault</h2><div class="list">
      <button class="folder" id="readall" style="box-shadow:0 0 0 2px var(--pri)"><span style="font-size:24px">📖</span><div class="grow"><b>Read documents' contents</b><div class="small muted">${vault.docs.filter((d) => d.content).length} of ${vault.docs.filter((d) => isImg(d.name) || isPdf(d.name)).length} read · recognises type, owner, number & expiry from inside</div></div>›</button>
      <button class="folder" id="rescan"><span style="font-size:24px">🔍</span><div class="grow"><b>Re-scan all documents</b><div class="small muted">${(() => { const g = vault.docs.filter((d) => GENERIC_TITLE.test(d.title) || /^[A-Z0-9 _-]{10,}$/.test(d.title)).length; return g ? g + ' with unclear names · ' : ''; })()}Fix names, owners, countries and folders in one go</div></div>›</button>
-     <button class="folder" onclick="location.hash='#/import'"><span style="font-size:24px">📥</span><div class="grow"><b>${vault.settings?.importedAt ? 'Import done ✓' : 'Import from OneDrive'}</b><div class="small muted">${vault.settings?.importedAt ? 'Done ' + fmtDate(vault.settings.importedAt.slice(0, 10)) + ' · run again only to pick up new files from the old folder' : 'One-time copy of your existing documents (originals untouched)'}</div></div>›</button>
+     <button class="folder" onclick="location.hash='#/import'"><span style="font-size:24px">📥</span><div class="grow"><b>Import documents</b><div class="small muted">From OneDrive or a folder on this computer – add more any time; nothing is copied twice</div></div>›</button>
      <button class="folder" onclick="location.hash='#/reminders'"><span style="font-size:24px">🔔</span><div class="grow"><b>Reminders</b><div class="small muted">Expiries, taxes, bills – add to calendar</div></div>›</button>
      <button class="folder" onclick="location.hash='#/more/family'"><span style="font-size:24px">👨‍👩‍👧‍👦</span><div class="grow"><b>Family members</b><div class="small muted">${vault.people.length} people · names, relations, nicknames</div></div>›</button>
      <button class="folder" id="shareV"><span style="font-size:24px">🤝</span><div class="grow"><b>Share with my wife / family</b><div class="small muted">Use Vaulty on another phone</div></div>›</button>
