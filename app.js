@@ -26,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 61;
+const APP_BUILD = 62;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -146,7 +146,7 @@ async function loadThumb(el) {
   const id = el.dataset.thumb;
   if (!thumbCache.has(id)) thumbCache.set(id, el.closest('.tile') ? OD.largeImageUrl(id).then((u) => u || OD.thumbnail(id)) : OD.thumbnail(id));
   const url = await thumbCache.get(id);
-  if (url) { const pick = el.querySelector('.tile-pick'); el.innerHTML = `<img src="${esc(url)}" alt="" loading="lazy">`; if (pick) el.appendChild(pick); }
+  if (url) { const keep = [...el.querySelectorAll('.tile-pick,.fmt')]; el.innerHTML = `<img src="${esc(url)}" alt="" loading="lazy">`; keep.forEach((k) => el.appendChild(k)); }
 }
 
 // ---------------------------------------------------------------- sharing / download
@@ -955,7 +955,7 @@ route('browse', async (kind, arg, arg2) => {
 
 const viewMode = () => LS.get('viewMode', 'list');
 function docTile(d) {
-  return `<div class="tile" data-doc="${esc(d.id)}"><div class="tile-img thumb${bag.has(d.id) ? ' picked' : ''}" data-thumb="${esc(d.itemId || '')}" data-name="${esc(d.name)}"><span class="tile-ic">${docIcon(d)}</span>${fmtTag(d)}<button class="tile-pick" data-pick="${esc(d.id)}" aria-label="Select">✓</button></div><div class="tile-t">${esc(d.title)}</div><div class="tile-s">${badge(d) || esc(String(d.year || ''))}</div></div>`;
+  return `<div class="tile" data-doc="${esc(d.id)}"><div class="tile-img thumb${bag.has(d.id) ? ' picked' : ''}" data-thumb="${esc(d.itemId || '')}" data-name="${esc(d.name)}"><span class="tile-ic">${docIcon(d)}</span>${fmtTag(d)}<button class="tile-pick" data-pick="${esc(d.id)}" aria-label="Select">✓</button></div><div class="tile-t">${esc(d.title)}</div><div class="tile-s">${fmtOf(d) ? `<b style="color:${fmtOf(d) === 'PDF' ? '#ff6b6b' : '#6ea8ff'}">${fmtOf(d)}</b> · ` : ''}${badge(d) || esc(String(d.year || ''))}</div></div>`;
 }
 function docLine(d) {
   return `<div class="line" data-doc="${esc(d.id)}"><span class="thumb line-ic${bag.has(d.id) ? ' picked' : ''}" data-pick="${esc(d.id)}">${docIcon(d)}</span><span class="grow line-t">${esc(d.title)}</span>${fmtTag(d)}${badge(d)}<button class="share" data-share="${esc(d.id)}" style="width:32px;height:32px;font-size:15px">⤴︎</button></div>`;
