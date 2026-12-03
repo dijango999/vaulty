@@ -26,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 59;
+const APP_BUILD = 60;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -1152,11 +1152,36 @@ function sheet(html) {
   return bg;
 }
 
-function openDoc(id) {
+/** The documents shown on screen, in order – swiping moves through these. */
+function docNavFromScreen(id) {
+  const ids = [...new Set([...document.querySelectorAll('#app [data-doc]')].map((e) => e.dataset.doc))].filter((x) => vault.docs.some((d) => d.id === x));
+  return ids.includes(id) ? ids : [id];
+}
+/** Swipe left/right (and ←/→ keys) to the next/previous document. */
+function addDocSwipe(el, nav, id, open, close, canSwipe = () => true) {
+  const i = nav.indexOf(id);
+  const go = (step) => { const j = i + step; if (j < 0 || j >= nav.length) return toast(step > 0 ? 'Last document' : 'First document', 1200); close(); open(nav[j], step); };
+  let sx = 0, sy = 0, t0 = 0, multi = false;
+  el.addEventListener('touchstart', (e) => { multi = e.touches.length > 1; if (multi) return; sx = e.touches[0].clientX; sy = e.touches[0].clientY; t0 = Date.now(); }, { passive: true });
+  el.addEventListener('touchend', (e) => {
+    if (multi || !canSwipe() || e.target.closest('input,textarea,select,.btns,.chips')) return;
+    const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - t0 < 800) go(dx < 0 ? 1 : -1);
+  }, { passive: true });
+  const onKey = (e) => { if (!document.body.contains(el)) return removeEventListener('keydown', onKey); if (e.target.closest?.('input,textarea') || (document.querySelector('.viewer') && !el.classList.contains('viewer'))) return; if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); };
+  addEventListener('keydown', onKey);
+  return go;
+}
+
+function openDoc(id, nav, dir) {
   const d = vault.docs.find((x) => x.id === id); if (!d) return;
+  nav = nav || docNavFromScreen(id);
+  const pos = nav.indexOf(id);
   prefetch(d);
+  [nav[pos + 1], nav[pos - 1]].forEach((x) => x && prefetch(vault.docs.find((y) => y.id === x)));
   const p = person(d.personId);
   const s = sheet(`
+    ${nav.length > 1 ? `<div class="docnav"><button class="pill" data-nav="-1" ${pos === 0 ? 'disabled' : ''}>‹</button><span class="small muted">${pos + 1} of ${nav.length} · swipe for next</span><button class="pill" data-nav="1" ${pos === nav.length - 1 ? 'disabled' : ''}>›</button></div>` : ''}
     <div class="row" style="margin-bottom:10px"><div class="grow"><b style="font-size:19px">${esc(d.title)}</b>${badge(d)}<div class="small muted">${esc(p?.name || 'Household')} · ${esc(TYPES[d.type]?.label || '')}</div></div><button class="iconbtn" data-x>✕</button></div>
     <div class="preview" id="pv"><span class="spin"></span></div>
     <div class="btns" style="margin-bottom:12px"><button class="btn grow" id="shareB">⤴︎ Share</button><button class="btn ghost" id="dlB">⬇︎ Save</button><button class="btn ghost" id="edB">✎ Edit</button></div>
@@ -1184,9 +1209,14 @@ function openDoc(id) {
       <button class="btn danger" id="delB">🗑 Delete</button>
     </div>`);
   s.querySelector('[data-x]').onclick = s.close;
+  if (dir) s.querySelector('.sheet').classList.add(dir > 0 ? 'slide-l' : 'slide-r');
+  if (nav.length > 1) {
+    const go = addDocSwipe(s.querySelector('.sheet'), nav, id, (nid, step) => openDoc(nid, nav, step), () => s.close());
+    s.querySelectorAll('[data-nav]').forEach((b) => (b.onclick = () => go(+b.dataset.nav)));
+  }
   (async () => {
     const pv = s.querySelector('#pv');
-    pv.onclick = () => openViewer(d);
+    pv.onclick = () => openViewer(d, nav);
     const hint = '<span class="zoomhint">⤢ Tap to enlarge</span>';
     try {
       if (isImg(d.name)) {
@@ -1307,7 +1337,7 @@ async function aiReadDoc(d, quiet) {
 
 
 // ---------------------------------------------------------------- FULL-SCREEN VIEWER (pinch / double-tap / wheel zoom)
-async function openViewer(d) {
+async function openViewer(d, nav) {
   const el = document.createElement('div'); el.className = 'viewer';
   el.innerHTML = `<div class="vw-top"><button class="vw-btn" data-x>✕</button><b>${esc(d.title)}</b><button class="vw-btn" data-zo>－</button><button class="vw-btn" data-zi>＋</button><button class="vw-btn" data-sh>⤴︎</button></div>
     <div class="vw-scroll"><div class="vw-inner"><div class="empty" style="color:#cfd8d6"><span class="spin"></span></div></div></div><div class="vw-hint">Pinch or double-tap to zoom</div>`;
@@ -1328,6 +1358,7 @@ async function openViewer(d) {
     scroller.scrollLeft = ox * s - cx; scroller.scrollTop = oy * s - cy;
   };
   inner.style.width = baseW() + 'px';
+  if (nav && nav.length > 1) addDocSwipe(el, nav, d.id, (nid) => { const nd = vault.docs.find((x) => x.id === nid); if (nd) openViewer(nd, nav); }, () => close(), () => scale <= 1.05);
   el.querySelector('[data-zi]').onclick = () => setScale(scale * 1.5);
   el.querySelector('[data-zo]').onclick = () => setScale(scale / 1.5);
   // pinch

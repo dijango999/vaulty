@@ -380,6 +380,12 @@ input.masked{-webkit-text-security:disc;text-security:disc}
 .line .fmt{margin-left:6px}
 #mic.rec{background:#e5484d!important;color:#fff!important;animation:pulse 1.2s infinite}
 @keyframes pulse{50%{box-shadow:0 0 0 8px rgba(229,72,77,.25)}}
+.docnav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-4px 0 10px}
+.docnav .pill{width:44px;height:34px;padding:0;font-size:20px}
+.docnav .pill[disabled]{opacity:.3}
+.sheet.slide-l{animation:slidel .22s ease-out} .sheet.slide-r{animation:slider .22s ease-out}
+@keyframes slidel{from{transform:translateX(40%);opacity:.3}to{transform:none;opacity:1}}
+@keyframes slider{from{transform:translateX(-40%);opacity:.3}to{transform:none;opacity:1}}
 </style>
 </head>
 <body>
