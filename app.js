@@ -26,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 53;
+const APP_BUILD = 54;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -635,7 +635,7 @@ async function rescanAll() {
   };
   const ai = s.querySelector('#rs_ai');
   if (ai) ai.onclick = async () => {
-    if (!LS.get('aiRead', false)) { if (!confirm('Reading documents sends each unclear file to Google Gemini (free tier – Google may use it to improve its products). Documents marked 🔒 Private are skipped. Continue?')) return; LS.set('aiRead', true); }
+    if (!LS.get('aiRead', false)) { if (!confirm('Reading documents sends each unclear file to Claude (Anthropic) to read – Anthropic does not train on it. Documents marked 🔒 Private are skipped. Continue?')) return; LS.set('aiRead', true); }
     ai.disabled = true; let n = 0;
     for (const p of unclear) {
       ai.textContent = `Reading ${++n} / ${unclear.length}… (keep the app open)`;
@@ -2188,13 +2188,13 @@ route('more', async (sub) => {
      <button class="folder" id="tidy"><span style="font-size:24px">🏷️</span><div class="grow"><b>Tidy up names</b><div class="small muted">Clear names like “Shaheer – Passport – 2025”, numbered in date order</div></div>›</button>
      <button class="folder" id="exp"><span style="font-size:24px">📊</span><div class="grow"><b>Export list (CSV)</b><div class="small muted">All documents with expiry dates</div></div>›</button>
    </div>
-   <h2>Free AI (Google Gemini)</h2>
+   <h2>AI (Claude)</h2>
    <div class="card">
-     ${AI.aiEnabled() ? `<div class="row"><span style="font-size:26px">✅</span><div class="grow"><b>AI connected</b><div class="small muted">Key kept in your OneDrive › Apps › Vaulty – works automatically on every device using this vault</div></div></div>`
-       : mode() === 'owner' ? `<div class="row"><span style="font-size:26px">🔌</span><div class="grow"><b>AI not connected</b><div class="small muted">Copy your Gemini key, then tap Connect – it's saved once in OneDrive for all your devices</div></div></div><button class="btn block" id="aiConnect" style="margin-top:10px">Connect AI from clipboard</button>`
+     ${AI.aiEnabled() ? `<div class="row"><span style="font-size:26px">✅</span><div class="grow"><b>Claude connected</b><div class="small muted">${esc(AI.aiModel())} · key kept in your OneDrive › Apps › Vaulty – works on every device using this vault</div></div></div>${mode() === 'owner' ? '<button class="pill" id="aiConnect" style="margin-top:10px">Change key (from clipboard)</button>' : ''}`
+       : mode() === 'owner' ? `<div class="row"><span style="font-size:26px">🔌</span><div class="grow"><b>Claude not connected</b><div class="small muted">Copy your Claude API key (console.anthropic.com › API keys), then tap Connect – it's saved once in OneDrive for all your devices</div></div></div><button class="btn block" id="aiConnect" style="margin-top:10px">Connect Claude from clipboard</button>`
        : `<div class="row"><span style="font-size:26px">🔌</span><div class="grow"><b>AI not connected yet</b><div class="small muted">The vault owner connects it once – then it works here too</div></div></div>`}
      <label class="row small" style="margin:12px 0 6px"><input type="checkbox" id="ar" ${LS.get('aiRead', false) ? 'checked' : ''}> Allow “Read with AI” on documents</label>
-     <div class="note small">Chat only sends the <b>list</b> of document names – never the files. “Read with AI” sends the one document you choose to Google. On the free tier Google may use requests to improve its products, so leave it off for anything you consider sensitive; documents marked 🔒 Private are never sent.</div>
+     <div class="note small">Chat only sends the <b>list</b> of document names – never the files. “Read with AI” sends the one document you choose to Claude. Anthropic doesn't use API data to train its models. Cards & passwords and documents marked 🔒 Private are never sent.</div>
      <div class="field"><label>Voice input language</label><select id="vl"><option value="ml-IN" ${LS.get('voiceLang', 'ml-IN') === 'ml-IN' ? 'selected' : ''}>മലയാളം</option><option value="en-IN" ${LS.get('voiceLang') === 'en-IN' ? 'selected' : ''}>English</option></select></div>
    </div>
    <h2>Appearance</h2><div class="seg" id="themeSeg"><button data-th="dark" class="${LS.get('theme', 'dark') === 'dark' ? 'on' : ''}">🌙 Dark</button><button data-th="light" class="${LS.get('theme') === 'light' ? 'on' : ''}">☀️ Light</button></div>
@@ -2210,14 +2210,14 @@ route('more', async (sub) => {
   const aic = $('#aiConnect'); if (aic) aic.onclick = async () => {
     let key = '';
     try { key = (await navigator.clipboard.readText()).trim(); } catch { return toast('Allow Vaulty to read the clipboard, then try again'); }
-    if (!/^AIza[\w-]{30,}$/.test(key)) return toast('No Gemini key on the clipboard – copy it from AI Studio first');
+    if (!/^sk-ant-[\w-]{20,}$/.test(key)) return toast('No Claude key on the clipboard – copy it from console.anthropic.com › API keys first');
     aic.disabled = true; aic.textContent = 'Connecting…';
     try {
       const { pick } = await AI.findModel(key);
-      await OD.saveAiConfig({ key, model: pick });
-      LS.set('geminiKey', key); LS.set('geminiModel', pick);
-      toast('✨ AI connected on all your devices'); render();
-    } catch (e) { toast('Could not connect: ' + e.message); aic.disabled = false; aic.textContent = 'Connect AI from clipboard'; }
+      await OD.saveAiConfig({ provider: 'claude', key, model: pick });
+      LS.set('claudeKey', key); LS.set('claudeModel', pick);
+      toast('✨ Claude connected on all your devices'); render();
+    } catch (e) { toast('Could not connect: ' + e.message); aic.disabled = false; aic.textContent = 'Connect Claude from clipboard'; }
   };
   app.querySelectorAll('#themeSeg [data-th]').forEach((b) => (b.onclick = () => { LS.set('theme', b.dataset.th); document.documentElement.classList.toggle('light', b.dataset.th === 'light'); app.querySelectorAll('#themeSeg button').forEach((x) => x.classList.toggle('on', x === b)); }));
   $('#out').onclick = () => { if (confirm('Sign out of Vaulty on this device?')) OD.signOut(); };
@@ -2365,9 +2365,9 @@ async function firstVault() {
 /** AI key lives in OneDrive (Apps/Vaulty/ai.json) so every device just works. */
 async function syncAiConfig() {
   const cfg = await OD.loadAiConfig();
-  if (cfg?.key) { LS.set('geminiKey', cfg.key); if (cfg.model) LS.set('geminiModel', cfg.model); return; }
-  if (cfg === null && LS.get('geminiKey') && mode() === 'owner') await OD.saveAiConfig({ key: LS.get('geminiKey'), model: LS.get('geminiModel') }); // move an old on-device key into OneDrive
-  else if (cfg && !cfg.key) LS.del('geminiKey');
+  LS.del('geminiKey');
+  if (cfg?.provider === 'claude' && cfg.key) { LS.set('claudeKey', cfg.key); if (cfg.model) LS.set('claudeModel', cfg.model); }
+  else LS.del('claudeKey');
 }
 async function boot() {
   lockIfNeeded();

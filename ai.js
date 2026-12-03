@@ -1,55 +1,60 @@
-// Free AI via Google Gemini (API key from aistudio.google.com).
+// AI via Anthropic's Claude API (key from console.anthropic.com, kept in OneDrive › Apps › Vaulty › ai.json).
 // Privacy design:
 //  • Chat only sends the document LIST (titles, owner, type, expiry) – never the files or ID numbers.
-//  • "Read with AI" (extracting expiry dates etc. from the scan) sends that one file, only when you
-//    switch it on. Free-tier requests may be used by Google to improve its products.
-import { CONFIG } from './config.js';
+//  • "Read with AI" sends that one file, only when you switch it on. Anthropic does not train on API data by default.
+//  • Cards & passwords (Keys) are never sent.
 import { LS } from './onedrive.js';
 
-const API = 'https://generativelanguage.googleapis.com/v1beta';
-export const aiKey = () => LS.get('geminiKey', '');
-export const aiModel = () => LS.get('geminiModel', CONFIG.geminiModel);
+const API = 'https://api.anthropic.com/v1';
+export const DEFAULT_MODEL = 'claude-haiku-5-5';
+const BACKUP_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5'];
+export const aiKey = () => LS.get('claudeKey', '');
+export const aiModel = () => LS.get('claudeModel', DEFAULT_MODEL);
 export const aiEnabled = () => !!aiKey();
 export const aiReadEnabled = () => !!aiKey() && LS.get('aiRead', false);
+const headers = (key = aiKey()) => ({ 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' });
 
-async function call(parts, { json = true, system, temperature = 0.2 } = {}) {
-  const body = {
-    contents: Array.isArray(parts[0]?.role ? parts : null) ? parts : [{ role: 'user', parts }],
-    generationConfig: { temperature, ...(json ? { responseMimeType: 'application/json' } : {}) },
-  };
-  if (system) body.systemInstruction = { parts: [{ text: system }] };
-  // busy / overloaded → wait and retry, then quietly try backup free models
-  const models = [aiModel(), 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter((m, i, a) => m && a.indexOf(m) === i);
-  let j, last; const t0 = Date.now();
-  outer: for (const model of models.slice(0, 4)) {
+// message parts → Claude content blocks
+const block = (p) => p.text != null ? { type: 'text', text: p.text }
+  : p.inline_data ? (/pdf/.test(p.inline_data.mime_type)
+    ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: p.inline_data.data } }
+    : { type: 'image', source: { type: 'base64', media_type: p.inline_data.mime_type, data: p.inline_data.data } })
+  : { type: 'text', text: '' };
+
+async function call(parts, { json = true, system = '', temperature = 0.2, maxTokens = 1500 } = {}) {
+  const messages = parts[0]?.role
+    ? parts.map((m) => ({ role: m.role === 'model' ? 'assistant' : 'user', content: (m.parts || []).map(block) }))
+    : [{ role: 'user', content: parts.map(block) }];
+  const sys = (system ? system + '\n' : '') + (json ? 'Reply with ONLY one valid JSON object – no other text, no code fences.' : '');
+  const models = [aiModel(), ...BACKUP_MODELS].filter((m, i, a) => m && a.indexOf(m) === i);
+  let j = null; const t0 = Date.now();
+  outer: for (const model of models) {
     for (let attempt = 0; attempt < (model === models[0] ? 2 : 1); attempt++) {
-      if (Date.now() - t0 > 6000) break outer;
-      const r = await fetch(`${API}/models/${model}:generateContent`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': aiKey() }, body: JSON.stringify(body),
-      }).catch(() => null);
-      j = r ? await r.json().catch(() => ({})) : {};
-      if (r?.ok) break outer;
-      last = { status: r?.status || 0, msg: j.error?.message || 'AI error' };
-      if (last.status === 404 || last.status === 400 && /model/i.test(last.msg)) continue outer;       // model not available → next one
-      if (![0, 429, 500, 502, 503, 504].includes(last.status)) { const e = new Error(last.msg); e.soft = true; throw e; }
-      if (attempt === 0 && model === models[0]) await new Promise((res) => setTimeout(res, 600));
+      if (Date.now() - t0 > 20000) break outer;
+      const r = await fetch(`${API}/messages`, { method: 'POST', headers: headers(), body: JSON.stringify({ model, max_tokens: maxTokens, temperature, system: sys || undefined, messages }) }).catch(() => null);
+      const body = r ? await r.json().catch(() => ({})) : {};
+      if (r?.ok) { j = body; break outer; }
+      const status = r?.status || 0, msg = body.error?.message || 'AI error';
+      if (status === 404 || (status === 400 && /model/i.test(msg))) continue outer;                 // model not available → next
+      if (status === 401) { const e = new Error('Claude key not accepted – reconnect AI in More'); e.soft = true; throw e; }
+      if (![0, 429, 500, 502, 503, 504, 529].includes(status)) { const e = new Error(msg); e.soft = true; throw e; }
+      if (attempt === 0 && model === models[0]) await new Promise((res) => setTimeout(res, 800));
     }
-    j = null;
   }
   if (!j) { const e = new Error('AI busy'); e.soft = true; throw e; }
-  const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+  const text = (j.content || []).map((c) => c.text || '').join('');
   if (!json) return text;
-  try { return JSON.parse(text.replace(/^```json|```$/g, '').trim()); } catch { return { answer: text }; }
+  const m = text.match(/\{[\s\S]*\}/);
+  try { return JSON.parse(m ? m[0] : text); } catch { return { answer: text }; }
 }
 
-/** Pick a working free Flash model automatically. */
+/** Check the key and pick the model (Haiku: fast & low cost). */
 export async function findModel(key = aiKey()) {
-  const r = await fetch(`${API}/models?pageSize=200`, { headers: { 'x-goog-api-key': key } });
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error?.message || 'Invalid API key');
-  const ok = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent')).map((m) => m.name.replace('models/', ''));
-  const pref = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
-  const pick = pref.find((p) => ok.includes(p)) || ok.filter((n) => /flash/.test(n) && !/image|tts|live|audio|thinking|exp/.test(n)).sort().reverse()[0] || ok[0];
+  const r = await fetch(`${API}/models?limit=100`, { headers: headers(key) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error?.message || 'Key not accepted');
+  const ok = (j.data || []).map((m) => m.id);
+  const pick = ok.includes(DEFAULT_MODEL) ? DEFAULT_MODEL : ok.find((x) => /haiku/.test(x)) || ok.find((x) => /sonnet/.test(x)) || ok[0] || DEFAULT_MODEL;
   return { pick, all: ok };
 }
 
