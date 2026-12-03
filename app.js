@@ -26,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 56;
+const APP_BUILD = 57;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -2174,8 +2174,6 @@ route('more', async (sub) => {
   app.innerHTML = `<div class="top"><h1 class="grow">More</h1></div>
    <div class="card row">${avatar({ name: meInfo.displayName, color: '#0f766e' })}<div class="grow"><b>${esc(meInfo.displayName || '')}</b><div class="small muted">${esc(meInfo.mail || meInfo.userPrincipalName || '')} · ${mode() === 'member' ? 'Family member' : 'Vault owner'}</div></div></div>
    <h2>Vault</h2><div class="list">
-     <button class="folder" id="readall" style="box-shadow:0 0 0 2px var(--pri)"><span style="font-size:24px">📖</span><div class="grow"><b>Read documents' contents</b><div class="small muted">${vault.docs.filter((d) => d.content).length} of ${vault.docs.filter((d) => isImg(d.name) || isPdf(d.name)).length} read · recognises type, owner, number & expiry from inside</div></div>›</button>
-     <button class="folder" id="rescan"><span style="font-size:24px">🔍</span><div class="grow"><b>Re-scan all documents</b><div class="small muted">${(() => { const g = vault.docs.filter((d) => GENERIC_TITLE.test(d.title) || /^[A-Z0-9 _-]{10,}$/.test(d.title)).length; return g ? g + ' with unclear names · ' : ''; })()}Fix names, owners, countries and folders in one go</div></div>›</button>
      <button class="folder" onclick="location.hash='#/import'"><span style="font-size:24px">📥</span><div class="grow"><b>Import documents</b><div class="small muted">From OneDrive or a folder on this computer – add more any time; nothing is copied twice</div></div>›</button>
      <button class="folder" onclick="location.hash='#/reminders'"><span style="font-size:24px">🔔</span><div class="grow"><b>Reminders</b><div class="small muted">Expiries, taxes, bills – add to calendar</div></div>›</button>
      <button class="folder" onclick="location.hash='#/more/family'"><span style="font-size:24px">👨‍👩‍👧‍👦</span><div class="grow"><b>Family members</b><div class="small muted">${vault.people.length} people · names, relations, nicknames</div></div>›</button>
@@ -2231,8 +2229,8 @@ route('more', async (sub) => {
   $('#empty').onclick = emptyVault;
   $('#upd').onclick = async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.update(); for (const k of await caches.keys()) if (k.startsWith('vaulty-v')) await caches.delete(k); } catch {} location.reload(); };
   $('#tidy').onclick = tidyNames;
-  $('#rescan').onclick = rescanAll;
-  $('#readall').onclick = () => readAllContents(false);
+  if ($('#rescan')) $('#rescan').onclick = rescanAll;
+  if ($('#readall')) $('#readall').onclick = () => readAllContents(false);
   $('#rematch').onclick = rematchPeople;
   $('#locks').onclick = () => (vault.docs.some((d) => isPdf(d.name) && d.locked === undefined) ? findLockedPdfs() : unlockSheet(vault.docs.filter((d) => d.locked)));
   $('#shareV').onclick = () => {
