@@ -26,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 60;
+const APP_BUILD = 61;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -926,7 +926,7 @@ route('browse', async (kind, arg, arg2) => {
   if (kind === 'cat') return browseCat(arg, arg2);
   if (kind === 'folder') return browseFolder(arg);
   if (kind === 'expiry') return browseExpiry();
-  if (kind === 'archive') return browseArchive();
+  if (kind === 'archive') return browseArchive(arg, arg2);
   if (kind === 'country') return browseCountry(arg, arg2);
   const m = state.browseMode;
   app.innerHTML = `<div class="top"><h1 class="grow">Browse</h1><button class="iconbtn" id="refB">🔄</button></div>
@@ -1007,9 +1007,10 @@ function browsePerson(pid, cat) {
     const attention = live.filter((d) => ['expired', 'expiring'].includes(stat(d)) && !muted(d));
     app.innerHTML = header(`${mine.length} files`) + countryChips + `
       ${attention.length ? `<div class="list" style="margin-bottom:10px">${attention.slice(0, 3).map((d) => docRow(d)).join('')}</div>` : ''}
-      <div class="grid">${CATEGORIES.filter((c) => counts[c.id]).map((c) => `<button class="cat" data-pc="${c.id}"><span class="ic">${c.icon}</span><b>${esc(catLabel(c.id))}</b><span class="ml">${esc(c.ml)}</span><span class="n">${counts[c.id]} file${counts[c.id] > 1 ? 's' : ''}</span></button>`).join('') || '<div class="empty"><div class="e">🫙</div>No documents yet</div>'}</div>
-      <div class="chips" style="margin-top:12px"><button class="chip" data-pc="_all">📄 All documents</button>${oldToggle(inCountry)}</div>`;
+      <div class="grid">${CATEGORIES.filter((c) => counts[c.id]).map((c) => `<button class="cat" data-pc="${c.id}"><span class="ic">${c.icon}</span><b>${esc(catLabel(c.id))}</b><span class="ml">${esc(c.ml)}</span><span class="n">${counts[c.id]} file${counts[c.id] > 1 ? 's' : ''}</span></button>`).join('') || '<div class="empty"><div class="e">🫙</div>No documents yet</div>'}${(() => { const n = vault.docs.filter((d) => d.personId === pid && stat(d) === 'old').length; return n ? `<button class="cat" data-arch="1"><span class="ic">🗄️</span><b>Archive</b><span class="ml">പഴയവ</span><span class="n">${n} file${n > 1 ? 's' : ''}</span></button>` : ''; })()}</div>
+      <div class="chips" style="margin-top:12px"><button class="chip" data-pc="_all">📄 All documents</button></div>`;
     app.querySelectorAll('[data-pc]').forEach((b) => (b.onclick = () => (location.hash = `#/browse/person/${encodeURIComponent(pid)}/${b.dataset.pc}`)));
+    const ab = app.querySelector('[data-arch]'); if (ab) ab.onclick = () => (location.hash = `#/browse/archive/${encodeURIComponent('p:' + pid)}`);
     return wire();
   }
   const all = cat === '_all' ? inCountry : inCountry.filter((d) => d.category === cat);
@@ -1077,11 +1078,37 @@ function browseCountry(cc, pid) {
   wireSort(); wireDocs();
 }
 
-function browseArchive() {
-  const ds = sortDocs(vault.docs.filter((d) => stat(d) === 'old'));
-  app.innerHTML = `<div class="top"><button class="iconbtn" onclick="history.back()">‹</button><div class="grow"><b style="font-size:20px">🗄️ Archive</b><div class="small muted">Older copies replaced by a newer one</div></div></div>
+/** Archive, organised like the rest: owner folders › category folders › documents. */
+function browseArchive(ownerKey, cat) {
+  const old = vault.docs.filter((d) => stat(d) === 'old');
+  const keyOf = (d) => (d.vehicle ? 'v:' + d.vehicle : d.property ? 'r:' + d.property : d.personId ? 'p:' + d.personId : 'h');
+  const nameOf = (k) => k.startsWith('p:') ? (person(k.slice(2))?.name || 'Someone') : k.startsWith('v:') ? groupLabel(k.slice(2)) : k.startsWith('r:') ? groupLabel(k.slice(2)) : 'Household';
+  const iconOf = (k) => k.startsWith('v:') ? '🚗' : k.startsWith('r:') ? '🏠' : k === 'h' ? '👪' : '';
+  const back = `<button class="iconbtn" onclick="history.back()">‹</button>`;
+  if (!old.length) { app.innerHTML = `<div class="top">${back}<h1 class="grow">Archive</h1></div><div class="empty"><div class="e">🗄️</div>Nothing archived</div>`; return; }
+  if (!ownerKey) {
+    const groups = new Map(); old.forEach((d) => { const k = keyOf(d); groups.set(k, (groups.get(k) || 0) + 1); });
+    const order = [...groups.keys()].sort((x, y) => (x[0] === 'p' ? 0 : x[0] === 'h' ? 2 : 1) - (y[0] === 'p' ? 0 : y[0] === 'h' ? 2 : 1) || nameOf(x).localeCompare(nameOf(y)));
+    app.innerHTML = `<div class="top">${back}<div class="grow"><h1 style="margin:0">🗄️ Archive</h1><div class="small muted">${old.length} older or expired documents – kept safe, out of the way</div></div></div>
+      <div class="grid">${order.map((k) => { const p = k.startsWith('p:') ? person(k.slice(2)) : null; return `<button class="cat" data-ak="${esc(k)}">${p ? `<span class="ic">${avatar(p, true)}</span>` : `<span class="ic">${iconOf(k)}</span>`}<b>${esc(nameOf(k))}</b><span class="n">${groups.get(k)} file${groups.get(k) > 1 ? 's' : ''}</span></button>`; }).join('')}</div>`;
+    app.querySelectorAll('[data-ak]').forEach((b) => (b.onclick = () => (location.hash = `#/browse/archive/${encodeURIComponent(b.dataset.ak)}`)));
+    hydrateAvatars(app); return;
+  }
+  const mine = old.filter((d) => keyOf(d) === ownerKey);
+  if (!cat) {
+    const counts = {}; mine.forEach((d) => (counts[d.category || 'other'] = (counts[d.category || 'other'] || 0) + 1));
+    const cats = CATEGORIES.filter((c) => counts[c.id]);
+    if (cats.length === 1) return browseArchive(ownerKey, cats[0].id);
+    app.innerHTML = `<div class="top">${back}<div class="grow"><b style="font-size:20px">${esc(nameOf(ownerKey))}</b><div class="small muted">🗄️ Archive · ${mine.length} files</div></div></div>
+      <div class="grid">${cats.map((c) => `<button class="cat" data-ac="${c.id}"><span class="ic">${c.icon}</span><b>${esc(catLabel(c.id))}</b><span class="ml">${esc(c.ml)}</span><span class="n">${counts[c.id]} file${counts[c.id] > 1 ? 's' : ''}</span></button>`).join('')}</div>
+      <div class="chips" style="margin-top:12px"><button class="chip" data-ac="_all">📄 All ${mine.length} archived</button></div>`;
+    app.querySelectorAll('[data-ac]').forEach((b) => (b.onclick = () => (location.hash = `#/browse/archive/${encodeURIComponent(ownerKey)}/${b.dataset.ac}`)));
+    return;
+  }
+  const ds = sortDocs(cat === '_all' ? mine : mine.filter((d) => (d.category || 'other') === cat));
+  app.innerHTML = `<div class="top">${back}<div class="grow"><b style="font-size:20px">${esc(nameOf(ownerKey))}</b><div class="small muted">🗄️ Archive · ${cat === '_all' ? 'All' : `${CAT[cat]?.icon || ''} ${esc(catLabel(cat))}`} · ${ds.length} file${ds.length === 1 ? '' : 's'}</div></div></div>
    <div class="chips">${sortChips()}</div>
-   ${ds.length ? groupHtml(ds, (d) => esc(person(d.personId)?.name || d.vehicle || d.property || 'Household')) : '<div class="empty"><div class="e">🗄️</div>Nothing archived</div>'}`;
+   ${cat === '_all' ? groupHtml(ds, (d) => `${CAT[d.category]?.icon || ''} ${catLabel(d.category)}`) : groupHtml(ds, (d) => esc(TYPES[d.type]?.label || 'Other'))}`;
   wireSort(); wireDocs();
 }
 
