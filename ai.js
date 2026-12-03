@@ -1,4 +1,4 @@
-// AI via Anthropic's Claude API (key from console.anthropic.com, kept in OneDrive › Apps › Vaulty › ai.json).
+// AI via Google Gemini (free key) or Anthropic's Claude API – whichever key is connected (kept in OneDrive › Apps › Vaulty › ai.json).
 // Privacy design:
 //  • Chat only sends the document LIST (titles, owner, type, expiry) – never the files or ID numbers.
 //  • "Read with AI" sends that one file, only when you switch it on. Anthropic does not train on API data by default.
@@ -6,13 +6,18 @@
 import { LS } from './onedrive.js';
 
 const API = 'https://api.anthropic.com/v1';
+const GAPI = 'https://generativelanguage.googleapis.com/v1beta';
+/** 'gemini' (free Google key, AIza…) or 'claude' (Anthropic key, sk-ant-…) – picked from the key you connect. */
+export const provider = () => (LS.get('claudeKey') ? 'claude' : LS.get('geminiKey') ? 'gemini' : '');
+export const providerName = () => ({ claude: 'Claude', gemini: 'Google Gemini (free)' })[provider()] || '';
+export const keyKind = (k) => (/^sk-ant-/.test(k) ? 'claude' : /^AIza/.test(k) ? 'gemini' : '');
 export const DEFAULT_MODEL = 'claude-haiku-5-5';
 const BACKUP_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5'];
-export const aiKey = () => LS.get('claudeKey', '');
-export const aiModel = () => LS.get('claudeModel', DEFAULT_MODEL);
+export const aiKey = () => LS.get('claudeKey', '') || LS.get('geminiKey', '');
+export const aiModel = () => (provider() === 'gemini' ? LS.get('geminiModel', 'gemini-flash-latest') : LS.get('claudeModel', DEFAULT_MODEL));
 export const aiEnabled = () => !!aiKey();
 export const aiReadEnabled = () => !!aiKey() && LS.get('aiRead', false);
-const headers = (key = aiKey()) => ({ 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' });
+const headers = (key = LS.get('claudeKey', '')) => ({ 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' });
 
 // message parts → Claude content blocks
 const block = (p) => p.text != null ? { type: 'text', text: p.text }
@@ -21,7 +26,40 @@ const block = (p) => p.text != null ? { type: 'text', text: p.text }
     : { type: 'image', source: { type: 'base64', media_type: p.inline_data.mime_type, data: p.inline_data.data } })
   : { type: 'text', text: '' };
 
-async function call(parts, { json = true, system = '', temperature = 0.2, maxTokens = 1500 } = {}) {
+async function call(parts, opts = {}) { return provider() === 'gemini' ? callGemini(parts, opts) : callClaude(parts, opts); }
+
+async function callGemini(parts, { json = true, system, temperature = 0.2 } = {}) {
+  const body = {
+    contents: Array.isArray(parts[0]?.role ? parts : null) ? parts : [{ role: 'user', parts }],
+    generationConfig: { temperature, ...(json ? { responseMimeType: 'application/json' } : {}) },
+  };
+  if (system) body.systemInstruction = { parts: [{ text: system }] };
+  // busy / overloaded → wait and retry, then quietly try backup free models
+  const models = [LS.get('geminiModel', 'gemini-flash-latest'), 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter((m, i, a) => m && a.indexOf(m) === i);
+  let j, last; const t0 = Date.now();
+  outer: for (const model of models.slice(0, 4)) {
+    for (let attempt = 0; attempt < (model === models[0] ? 2 : 1); attempt++) {
+      if (Date.now() - t0 > 6000) break outer;
+      const r = await fetch(`${GAPI}/models/${model}:generateContent`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': LS.get('geminiKey', '') }, body: JSON.stringify(body),
+      }).catch(() => null);
+      j = r ? await r.json().catch(() => ({})) : {};
+      if (r?.ok) break outer;
+      last = { status: r?.status || 0, msg: j.error?.message || 'AI error' };
+      if (last.status === 404 || last.status === 400 && /model/i.test(last.msg)) continue outer;       // model not available → next one
+      if (![0, 429, 500, 502, 503, 504].includes(last.status)) { const e = new Error(last.msg); e.soft = true; throw e; }
+      if (attempt === 0 && model === models[0]) await new Promise((res) => setTimeout(res, 600));
+    }
+    j = null;
+  }
+  if (!j) { const e = new Error('AI busy'); e.soft = true; throw e; }
+  const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+  if (!json) return text;
+  try { return JSON.parse(text.replace(/^```json|```$/g, '').trim()); } catch { return { answer: text }; }
+}
+
+
+async function callClaude(parts, { json = true, system = '', temperature = 0.2, maxTokens = 1500 } = {}) {
   const messages = parts[0]?.role
     ? parts.map((m) => ({ role: m.role === 'model' ? 'assistant' : 'user', content: (m.parts || []).map(block) }))
     : [{ role: 'user', content: parts.map(block) }];
@@ -49,7 +87,19 @@ async function call(parts, { json = true, system = '', temperature = 0.2, maxTok
 }
 
 /** Check the key and pick the model (Haiku: fast & low cost). */
+/** Pick a working free Flash model automatically. */
+async function findGemini(key) {
+  const r = await fetch(`${GAPI}/models?pageSize=200`, { headers: { 'x-goog-api-key': key } });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error?.message || 'Invalid API key');
+  const ok = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent')).map((m) => m.name.replace('models/', ''));
+  const pref = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
+  const pick = pref.find((p) => ok.includes(p)) || ok.filter((n) => /flash/.test(n) && !/image|tts|live|audio|thinking|exp/.test(n)).sort().reverse()[0] || ok[0];
+  return { pick, all: ok };
+}
+
 export async function findModel(key = aiKey()) {
+  if (keyKind(key) === 'gemini') return findGemini(key);
   const r = await fetch(`${API}/models?limit=100`, { headers: headers(key) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error?.message || 'Key not accepted');
