@@ -26,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 57;
+const APP_BUILD = 58;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -84,6 +84,7 @@ async function save(msg) {
 
 /** Move archived documents into the "Old" sub-folder of their category (keeps OneDrive tidy). */
 async function archiveFiles(docs, auto) {
+  docs = docs.filter((d) => !d.keepPath);   // your own folders are never re-arranged
   let n = 0;
   for (const d of docs) {
     try {
@@ -1242,7 +1243,7 @@ function openDoc(id) {
 
 /** Rename the copy inside Apps/Vaulty to match its title (originals are never touched). */
 async function renameFile(d, title) {
-  if (!d.itemId) return;
+  if (!d.itemId || d.keepPath) return;   // your own file names are kept exactly
   const want = safeName(title) + extOf(d.name);
   if (want === d.name) return;
   const it = await OD.patchItem(d.itemId, { name: want }).catch(async (e) => {
@@ -1434,6 +1435,7 @@ function newDoc(f, c) {
   };
 }
 function folderFor(c, personId) {
+  if (c.keepPath && c.path) return c.path.split('/').slice(0, -1).join('/');   // your own folders: never moved
   const p = person(personId);
   const who = p ? safeName(p.name) : 'Household';
   const cat = safeName(catLabel(c.category) || 'Other');
@@ -1903,18 +1905,62 @@ route('photo', async () => {
   };
 });
 
+// ---- "Keep my names & folders": for an already-organised folder (e.g. with 00_Document_Index.csv)
+function personFromSeg(seg) {
+  const s = normalize(String(seg).replace(/^\d+\s*/, '').replace(/\(.*?\)/g, ' ')).trim();
+  if (!s || /\b(family|vehicles?|property|home|finance|travel|hajj|archive|other|files?|work|brothers)\b/.test(s)) return null;
+  for (const p of vault.people) {
+    const names = [p.name, ...(p.aliases || [])].map((x) => normalize(x)).filter(Boolean);
+    if (names.some((n) => s === n || s.startsWith(n + ' ') || n.startsWith(s + ' ') || s.split(' ')[0] === n.split(' ')[0])) return p.id;
+  }
+  return null;
+}
+function parseIndexCsv(text) {
+  const map = new Map();
+  for (const line of text.split(/\r?\n/).slice(1)) {
+    const cells = []; let cur = '', q = false;
+    for (const ch of line) { if (ch === '"') q = !q; else if (ch === ',' && !q) { cells.push(cur); cur = ''; } else cur += ch; }
+    cells.push(cur);
+    if (cells.length >= 3) map.set(cells[2].trim(), cells[1].trim().toLowerCase());
+  }
+  return map;
+}
+/** Classify without renaming or re-sorting: owner from your top folders, archived from "Archive" folders / the index, expiry from "exp 2027-05-16" in the name. */
+function keepClassify(f, statusMap) {
+  const rel = f.rel || f.path;
+  const c = classify({ ...f, path: rel }, vault.people, vault.settings?.rules || {});
+  const segs = rel.split('/');
+  const name = segs[segs.length - 1];
+  const dirs = segs.slice(0, -1);
+  const st = statusMap?.get(rel);
+  const archived = st ? st === 'archived' : dirs.some((s) => /(^|\s)archive(\s|$)|expired & old|^old$/i.test(s));
+  const top = dirs.filter((s) => !/archive|expired & old/i.test(s));
+  let pid = null;
+  if (top.length) { pid = personFromSeg(top[0]); if (!pid) for (const s of top.slice(1)) { pid = personFromSeg(s); if (pid) break; } }
+  const m = name.match(/\b(?:exp|expiry|expires|valid to|valid till|valid until)\s*(\d{4}-\d{2}(?:-\d{2})?)/i);
+  let exp = '';
+  if (m) { exp = m[1]; if (exp.length === 7) { const [y, mo] = exp.split('-').map(Number); exp = `${exp}-${String(new Date(y, mo, 0).getDate()).padStart(2, '0')}`; } }
+  return { ...c, personId: pid, old: archived, keep: true, title: name.replace(/\.[^.]+$/, ''), expiryDate: exp, reviewed: true };
+}
+
 /** Show what was found, let the user tick options / help sort, then run the copy. */
-function reviewFiles(files, box, run) {
+function reviewFiles(files, box, run, { statusMap = null, keepDefault = false } = {}) {
   const dups = findDuplicates(files);
   const already = new Set([...vault.docs.map((d) => d.source?.id), ...(vault.pending || []).map((p) => p.src?.id)].filter(Boolean));
-  const items = files.map((f) => ({ f, c: classify(f, vault.people, vault.settings?.rules || {}) }));
-  const opts = { media: false, dups: false };
+  const opts = { media: false, dups: keepDefault, keep: keepDefault };
+  const sortC = files.map((f) => classify(f, vault.people, vault.settings?.rules || {}));
+  const keepC = files.map((f) => keepClassify(f, statusMap));
+  let items = [];
+  const build = () => { items = files.map((f, i) => ({ f, c: opts.keep ? keepC[i] : sortC[i] })); };
+  build();
   const pick = () => items.filter(({ f, c }) => !already.has(f.id) && (!c.skip || (opts.media && c.media)) && (opts.dups || !dups.has(f.path)));
   const sum = () => {
     const list = pick(); const byCat = {}; const byP = {};
     list.forEach(({ c }) => { byCat[c.category || 'other'] = (byCat[c.category || 'other'] || 0) + 1; const pn = person(c.personId)?.name || 'Household'; byP[pn] = (byP[pn] || 0) + 1; });
     const mb = (list.reduce((a, x) => a + (x.f.size || 0), 0) / 1048576).toFixed(0);
     box.innerHTML = `<div class="card"><b>${files.length} files found</b> · ${already.size ? already.size + ' already in Vaulty · ' : ''}${dups.size ? `<a href="#" id="seeDup">${dups.size} duplicate copies</a>` : '0 duplicates'} · ${items.filter((x) => x.c.skip).length} videos/audio/system files
+      <div class="seg" style="margin:12px 0 6px"><button id="o_keep1" class="${opts.keep ? 'on' : ''}">Keep my names & folders</button><button id="o_keep0" class="${opts.keep ? '' : 'on'}">Let Vaulty sort & rename</button></div>
+      <p class="tiny muted" style="margin:0 0 8px">${opts.keep ? `Copied <b>exactly</b> as they are – same file names, same folders${statusMap ? ', Active / Archived from your index' : ', anything in an “Archive” folder stays archived'}. Vaulty only reads owner, type and “exp” dates for search & reminders. e.g. <i>${esc((list[0]?.f.rel || list[0]?.f.path || '').slice(0, 90))}</i>` : 'Vaulty renames files clearly and puts them into its own Person › Category folders.'}</p>
       <label class="row small" style="margin-top:10px"><input type="checkbox" id="o_d" ${opts.dups ? 'checked' : ''}> Include duplicate copies</label>
       <label class="row small"><input type="checkbox" id="o_m" ${opts.media ? 'checked' : ''}> Include videos, audio & design files</label>
       <h2>Will copy ${list.length} files (${mb} MB)</h2>
@@ -1924,6 +1970,8 @@ function reviewFiles(files, box, run) {
       <div style="height:14px"></div><button class="btn block" id="go">📥 Copy ${list.length} files into Vaulty</button>
       <p class="tiny muted">You can leave this screen open; if it stops, tap Scan again and it continues where it left off.</p></div>`;
     $('#o_d').onchange = (e) => { opts.dups = e.target.checked; sum(); };
+    $('#o_keep1').onclick = () => { opts.keep = true; opts.dups = true; build(); sum(); };
+    $('#o_keep0').onclick = () => { opts.keep = false; opts.dups = false; build(); sum(); };
     const sd = $('#seeDup'); if (sd) sd.onclick = (e) => { e.preventDefault(); const gs = duplicateGroups(files); sheet(`<b style="font-size:19px">📑 ${dups.size} duplicate copies</b><p class="small muted">Same file saved under different names or in different folders. Only the first one is copied (tick “Include duplicate copies” to keep them all).</p><div class="list">${gs.slice(0, 80).map((g) => `<div class="card small"><b>✓ ${esc(g.keep.path)}</b>${g.copies.map((c) => `<div class="muted" style="word-break:break-all">＝ ${esc(c.path)}</div>`).join('')}</div>`).join('')}</div>`); };
     $('#o_m').onchange = (e) => { opts.media = e.target.checked; sum(); };
     $('#go').onclick = () => run(list, box);
@@ -1965,9 +2013,12 @@ route('import', async () => {
   if (lf) lf.onchange = () => {
     const box = $('#imp');
     const ymd = (t) => new Date(t).toISOString().slice(0, 10);
-    const files = [...lf.files].filter((f) => !/^\.|\/\./.test(f.webkitRelativePath || f.name) && !/\.(ds_store|ini|tmp|lnk)$/i.test(f.name)).map((file) => {
+    const all = [...lf.files].filter((f) => !/^\.|\/\./.test(f.webkitRelativePath || f.name) && !/\.(ds_store|ini|tmp|lnk)$/i.test(f.name));
+    const idxFile = all.find((f) => /^00[_ ]?document[_ ]?index\.csv$/i.test(f.name));
+    const files = all.filter((f) => f !== idxFile).map((file) => {
       const path = file.webkitRelativePath || file.name;
-      return { id: `local:${path}:${file.size}`, path, size: file.size, modified: ymd(file.lastModified || Date.now()), hash: '', local: file };
+      const rel = path.includes('/') ? path.split('/').slice(1).join('/') : path;   // inside the folder you picked
+      return { id: `local:${path}:${file.size}`, path, rel, size: file.size, modified: ymd(file.lastModified || Date.now()), hash: '', local: file };
     });
     if (!files.length) return (box.innerHTML = '<div class="note">No files found in that folder.</div>');
     box.scrollIntoView({ behavior: 'smooth' });
@@ -1980,7 +2031,9 @@ route('import', async () => {
         try { const h = await crypto.subtle.digest('SHA-256', await f.local.arrayBuffer()); f.hash = 'sha:' + [...new Uint8Array(h)].slice(0, 16).map((x) => x.toString(16).padStart(2, '0')).join(''); } catch {}
       }
       files.forEach((f) => { if (!f.hash) f.hash = 'u:' + f.id; });   // unique size → can't be a copy
-      reviewFiles(files, box, runLocalImport);
+      const statusMap = idxFile ? parseIndexCsv(await idxFile.text()) : null;
+      const organised = !!statusMap || files.filter((f) => /^\d{2}\s/.test(f.rel)).length > files.length * 0.6;
+      reviewFiles(files, box, runLocalImport, { statusMap, keepDefault: organised });
     })();
   };
   const b = $('#scan'); if (!b) return;
@@ -1993,7 +2046,8 @@ route('import', async () => {
       box.innerHTML = '<span class="spin"></span> Finding folder…';
       path = await OD.resolveSourcePath(path); showSrc(path); LS.set('sourceFolder', path);
       const files = await OD.scanSource(path, (n) => (box.innerHTML = `<span class="spin"></span> Found ${n} files…`));
-      reviewFiles(files, box, runImport);
+      const organised = files.filter((f) => /^\d{2}\s/.test(f.path)).length > files.length * 0.6;
+      reviewFiles(files.filter((f) => !/(^|\/)00[_ ]?document[_ ]?index\.csv$/i.test(f.path)), box, runImport, { keepDefault: organised });
       sum();
     } catch (e) { box.innerHTML = `<div class="note">Could not open that folder: ${esc(e.message)}<br>Tap the folder above to choose it.</div>`; if (e.status === 404) pickFolder('', (p) => { showSrc(p); LS.set('sourceFolder', p); box.innerHTML = ''; }); }
     b.disabled = false;
@@ -2025,8 +2079,9 @@ function pickFolder(start, onPick) {
 async function runImport(list, box) {
   const t0 = Date.now();
   // clear names, numbered in date order when several share a name
-  list.forEach((x) => { if (x.c.category === 'property') x.c.property = propName(x.f.path); });
-  const named = list.map((x) => ({ x, title: titleFor(x.f.path, x.c), sortKey: (x.c.year || '') + (x.f.modified || '') + x.f.path }));
+  const sorting = list.filter((x) => !x.c.keep);
+  sorting.forEach((x) => { if (x.c.category === 'property') x.c.property = propName(x.f.path); });
+  const named = sorting.map((x) => ({ x, title: titleFor(x.f.path, x.c), sortKey: (x.c.year || '') + (x.f.modified || '') + x.f.path }));
   numberSeries(named);
   named.forEach((n) => { n.x.c.title = n.title; });
   const used = new Set((vault.pending || []).map((p) => (p.folder + '/' + p.name).toLowerCase()));
@@ -2040,10 +2095,13 @@ async function runImport(list, box) {
   const worker = async () => {
     while (queue.length && !stop) {
       const { f, c } = queue.shift();
-      const folder = folderFor(c, c.personId);
       const ext = extOf(f.path);
-      let name = safeName(c.title) + ext;
-      for (let k = 2; used.has((folder + '/' + name).toLowerCase()); k++) name = safeName(c.title) + ` (${k})` + ext;
+      let folder, name;
+      if (c.keep) { const r = (f.rel || f.path).split('/'); name = r.pop().replace(/[\\:*?"<>|]/g, '-'); folder = ['files', ...r.map((s) => s.replace(/[\\:*?"<>|]/g, '-'))].join('/'); }
+      else {
+        folder = folderFor(c, c.personId); name = safeName(c.title) + ext;
+        for (let k = 2; used.has((folder + '/' + name).toLowerCase()); k++) name = safeName(c.title) + ` (${k})` + ext;
+      }
       used.add((folder + '/' + name).toLowerCase());
       const meta = { name, folder, hash: f.hash, src: { id: f.id, driveId: f.driveId, path: f.path }, size: f.size, modified: f.modified, c: { ...c, vehicle: c.vehicle?.name || c.vehicle || null } };
       try {
@@ -2069,7 +2127,7 @@ async function runImport(list, box) {
   const left = (vault.pending || []).length;
   if (!stop && !left) { vault.settings ||= {}; vault.settings.importedAt = new Date().toISOString(); await save(); }
   markLatest(vault.docs);
-  const toArchive = vault.docs.filter((d) => stat(d) === 'old' && d.itemId && !/\/Old\//.test(d.path || ''));
+  const toArchive = vault.docs.filter((d) => !d.keepPath && stat(d) === 'old' && d.itemId && !/\/Old\//.test(d.path || ''));
   if (toArchive.length) { $('#ip') && ($('#ip').textContent = `Archiving ${toArchive.length} older copies…`); await archiveFiles(toArchive); }
   box.innerHTML = `<div class="card" style="text-align:center"><div style="font-size:48px">${stop ? '⏸️' : left ? '⏳' : '🎉'}</div><b>${stop ? 'Paused' : left ? 'Almost done' : 'All done!'}</b>
     <p class="muted">${stop ? 'Tap Scan again any time to continue.' : left ? `${left} files are still being copied by OneDrive – Vaulty adds them automatically next time you open it.` : 'Your documents are in Apps › Vaulty.'} Your original folder is unchanged.${viaPhone ? ` (${viaPhone} copied through the phone.)` : ''}${failed ? ` ${failed} failed – tap Scan again to retry.` : ''}</p>
@@ -2082,8 +2140,9 @@ async function runImport(list, box) {
 /** Copy files picked from this computer / phone into Apps/Vaulty (sorted, clearly named). Originals untouched. */
 async function runLocalImport(list, box) {
   const t0 = Date.now();
-  list.forEach((x) => { if (x.c.category === 'property') x.c.property = propName(x.f.path); });
-  const named = list.map((x) => ({ x, title: titleFor(x.f.path, x.c), sortKey: (x.c.year || '') + (x.f.modified || '') + x.f.path }));
+  const sorting = list.filter((x) => !x.c.keep);
+  sorting.forEach((x) => { if (x.c.category === 'property') x.c.property = propName(x.f.path); });
+  const named = sorting.map((x) => ({ x, title: titleFor(x.f.path, x.c), sortKey: (x.c.year || '') + (x.f.modified || '') + x.f.path }));
   numberSeries(named);
   named.forEach((n) => { n.x.c.title = n.title; });
   const used = new Set(vault.docs.map((d) => (d.path || '').toLowerCase()));
@@ -2098,14 +2157,17 @@ async function runLocalImport(list, box) {
   const worker = async () => {
     while (queue.length && !stop) {
       const { f, c } = queue.shift();
-      const folder = folderFor(c, c.personId);
       const ext = extOf(f.path);
-      let name = safeName(c.title) + ext;
-      for (let k = 2; used.has((folder + '/' + name).toLowerCase()); k++) name = safeName(c.title) + ` (${k})` + ext;
+      let folder, name;
+      if (c.keep) { const r = (f.rel || f.path).split('/'); name = r.pop().replace(/[\\:*?"<>|]/g, '-'); folder = ['files', ...r.map((s) => s.replace(/[\\:*?"<>|]/g, '-'))].join('/'); }
+      else {
+        folder = folderFor(c, c.personId); name = safeName(c.title) + ext;
+        for (let k = 2; used.has((folder + '/' + name).toLowerCase()); k++) name = safeName(c.title) + ` (${k})` + ext;
+      }
       used.add((folder + '/' + name).toLowerCase());
       const meta = { name, folder, hash: '', src: { id: f.id, path: f.path }, size: f.size, modified: f.modified, c: { ...c, vehicle: c.vehicle?.name || c.vehicle || null } };
       try {
-        const it = await OD.upload(`${folder}/${name}`, f.local);
+        const it = await OD.upload(`${folder}/${name}`, f.local, { conflict: c.keep ? 'replace' : 'rename' });
         const d = addImported(meta, it); d.source = { id: f.id, path: 'This computer › ' + f.path };
       } catch (e) { failed++; console.warn('upload failed', f.path, e); }
       sent++; bytes += f.size || 0;
@@ -2121,7 +2183,7 @@ async function runLocalImport(list, box) {
   letSleep();
   if (!stop && !failed) { vault.settings ||= {}; vault.settings.importedAt = new Date().toISOString(); await save(); }
   markLatest(vault.docs);
-  const toArchive = vault.docs.filter((d) => stat(d) === 'old' && d.itemId && !/\/Old\//.test(d.path || ''));
+  const toArchive = vault.docs.filter((d) => !d.keepPath && stat(d) === 'old' && d.itemId && !/\/Old\//.test(d.path || ''));
   if (toArchive.length) { $('#ip').textContent = `Archiving ${toArchive.length} older copies…`; await archiveFiles(toArchive); }
   box.innerHTML = `<div class="card" style="text-align:center"><div style="font-size:48px">${stop ? '⏸️' : '🎉'}</div><b>${stop ? 'Paused' : 'All done!'}</b>
     <p class="muted">${stop ? 'Choose the same folder again any time – files already uploaded are skipped.' : `${sent - failed} documents are in Apps › Vaulty, sorted by person and category.`} Your folder on this ${/iPhone|iPad|Android/.test(navigator.userAgent) ? 'phone' : 'computer'} is unchanged.${failed ? ` ${failed} failed – choose the folder again to retry them.` : ''}</p>
@@ -2136,6 +2198,10 @@ async function runLocalImport(list, box) {
 function addImported(meta, it) {
   const nd = newDoc({ itemId: it.id, name: it.name || meta.name, vaultPath: `${meta.folder}/${it.name || meta.name}`, size: meta.size, modified: meta.modified, hash: meta.hash || it.file?.hashes?.quickXorHash || it.file?.hashes?.sha1Hash || '', path: meta.src.path, source: { id: meta.src.id, path: meta.src.path } }, meta.c);
   if (isUnsure(meta.c) && !meta.c.reviewed) nd.unsure = true;
+  if (meta.c.keep) {   // your own organised folder: names, folders and Active/Archived are yours
+    Object.assign(nd, { keepPath: true, titleLocked: true, personLocked: true, typeLocked: false, status: meta.c.old ? 'old' : 'current', old: !!meta.c.old });
+    if (meta.c.expiryDate) { nd.expiryDate = meta.c.expiryDate; nd.expiryLocked = true; }
+  }
   vault.docs.push(nd);
   return nd;
 }
