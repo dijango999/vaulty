@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#050406">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -11,22 +11,22 @@
 <meta name="referrer" content="no-referrer">
 <title>Vaulty – family documents</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icons/icon.svg?v=2" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=2">
+<link rel="icon" href="icons/icon.svg?v=3" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=3">
 <style>
 :root{
-  --bg:#000; --card:#16161a; --card2:#202026; --ink:#f5f5f7; --muted:#8e8e96; --line:#26262c;
-  --pri:#4c8dff; --pri2:#8b7bff; --pri-soft:#1b2540; --amber:#f5a524; --amber-soft:#2e2412;
-  --red:#ff5a5f; --red-soft:#331a1c; --blue:#4c8dff;
+  --bg:#050406; --card:#100F11; --card2:#171618; --ink:#F3F7FD; --muted:#A3A6B3; --line:#1E1D20;
+  --pri:#22C55E; --pri2:#4ADE80; --pri-soft:#0D2A18; --amber:#f5a524; --amber-soft:#2e2412;
+  --red:#F0715F; --red-soft:#2E1612; --blue:#4c8dff;
   --r:22px; --shadow:none;
-  --grad:linear-gradient(125deg,#2b4cff 0%,#7b5cff 38%,#d86bd8 70%,#ffb3a7 100%);
+  --grad:linear-gradient(125deg,#14532D 0%,#16A34A 38%,#22C55E 70%,#86EFAC 100%);
   --safe-b:env(safe-area-inset-bottom,0px); --safe-t:env(safe-area-inset-top,0px);
   font-family: -apple-system,"SF Pro Display","Inter",system-ui,"Segoe UI",Roboto,"Noto Sans Malayalam",sans-serif;
   color-scheme: dark;
 }
 html.light{
-  --bg:#f4f4f6; --card:#fff; --card2:#ececf0; --ink:#111114; --muted:#6e6e78; --line:#e4e4ea;
-  --pri-soft:#e6eeff; --amber-soft:#fdf1dc; --red-soft:#fde6e7; --shadow:0 1px 2px rgba(0,0,0,.04),0 4px 14px rgba(0,0,0,.05);
+  --bg:#F3F5FA; --card:#fff; --card2:#E8EBF1; --ink:#050406; --muted:#5A667A; --line:#E1E5EC;
+  --pri-soft:#DCFCE7; --amber-soft:#fdf1dc; --red-soft:#FDE6E2; --shadow:0 1px 2px rgba(0,0,0,.04),0 4px 14px rgba(0,0,0,.05);
   color-scheme: light;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -42,7 +42,7 @@ h2 small{font-size:13px;font-weight:600;color:var(--pri);cursor:pointer}
 .row{display:flex;align-items:center;gap:10px} .grow{flex:1;min-width:0}
 .card{background:var(--card);border-radius:var(--r);box-shadow:var(--shadow);padding:14px}
 .top{display:flex;align-items:center;gap:12px;padding:14px 0 6px}
-.logo{width:40px;height:40px;border-radius:13px;background:linear-gradient(135deg,var(--pri),var(--pri2));display:grid;place-items:center;color:#fff;font-weight:800;font-size:20px;box-shadow:0 6px 16px rgba(15,118,110,.3)}
+.logo{width:40px;height:40px;border-radius:13px;background:linear-gradient(135deg,var(--pri),var(--pri2));display:grid;place-items:center;color:#fff;font-weight:800;font-size:20px;box-shadow:0 6px 16px rgba(34,197,94,.3)}
 .spinning{animation:sp 1s linear infinite}
 .iconbtn{border:0;background:var(--card);width:42px;height:42px;border-radius:14px;box-shadow:var(--shadow);display:grid;place-items:center;font-size:19px;cursor:pointer}
 .search{display:flex;align-items:center;gap:10px;background:var(--card);border-radius:16px;padding:12px 14px;box-shadow:var(--shadow);margin:10px 0}
@@ -87,7 +87,7 @@ nav.tabs[hidden]{display:none}
 nav.tabs a{flex:1;text-align:center;text-decoration:none;color:var(--muted);font-size:11.5px;font-weight:650;padding:4px 0;display:flex;flex-direction:column;align-items:center;gap:2px}
 nav.tabs a i{font-style:normal;font-size:22px;line-height:1.1}
 nav.tabs a.on{color:var(--pri)}
-nav.tabs a.ask i{background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;width:50px;height:50px;border-radius:17px;display:grid;place-items:center;margin-top:-22px;box-shadow:0 8px 18px rgba(15,118,110,.35);font-size:24px}
+nav.tabs a.ask i{background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;width:50px;height:50px;border-radius:17px;display:grid;place-items:center;margin-top:-22px;box-shadow:0 8px 18px rgba(34,197,94,.35);font-size:24px}
 .sheet-bg{position:fixed;inset:0;background:rgba(20,28,30,.45);z-index:40;display:flex;align-items:flex-end;justify-content:center;animation:fade .15s}
 .sheet{background:var(--bg);width:100%;max-width:720px;max-height:94dvh;overflow:auto;border-radius:24px 24px 0 0;padding:10px 16px calc(20px + var(--safe-b));animation:up .2s ease-out}
 .grab{width:42px;height:5px;border-radius:9px;background:#d6cfc4;margin:4px auto 10px}
@@ -122,7 +122,7 @@ nav.tabs a.ask i{background:linear-gradient(135deg,var(--pri),var(--pri2));color
 .slider{display:flex;align-items:center;gap:10px;margin:8px 0;font-size:13.5px}
 .slider span{width:92px;color:var(--muted);font-weight:650}
 .slider input{flex:1;accent-color:var(--pri)}
-.lock{position:fixed;inset:0;background:linear-gradient(160deg,#0f766e,#115e59);z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;gap:18px}
+.lock{position:fixed;inset:0;background:linear-gradient(160deg,#15803D,#14532D);z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;gap:18px}
 .dots{display:flex;gap:14px} .dots i{width:14px;height:14px;border-radius:50%;border:2px solid #fff} .dots i.f{background:#fff}
 .pad{display:grid;grid-template-columns:repeat(3,72px);gap:14px}
 .pad button{width:72px;height:72px;border-radius:50%;border:0;background:rgba(255,255,255,.15);color:#fff;font-size:26px;font-weight:600;cursor:pointer}
@@ -154,7 +154,7 @@ table.mini{width:100%;border-collapse:collapse;font-size:14px} table.mini td{pad
 .thumb{position:relative;cursor:pointer}
 .thumb.picked{box-shadow:0 0 0 3px var(--pri)}
 .tile-img.picked:after{display:none}
-.thumb.picked:after{content:'✓';position:absolute;inset:0;background:rgba(15,118,110,.72);color:#fff;display:grid;place-items:center;font-size:24px;font-weight:800;border-radius:12px}
+.thumb.picked:after{content:'✓';position:absolute;inset:0;background:rgba(34,197,94,.72);color:#fff;display:grid;place-items:center;font-size:24px;font-weight:800;border-radius:12px}
 .bagbar{position:fixed;left:12px;right:12px;bottom:calc(76px + var(--safe-b));max-width:696px;margin:0 auto;background:#1f2a2e;color:#fff;border-radius:18px;padding:10px 10px 10px 12px;display:flex;align-items:center;gap:10px;z-index:30;box-shadow:0 12px 30px rgba(0,0,0,.3);animation:up .2s}
 .bag-clear{border:0;background:rgba(255,255,255,.14);color:#fff;width:34px;height:34px;border-radius:11px;cursor:pointer}
 .viewer{position:fixed;inset:0;z-index:95;background:#0b0f0e;display:flex;flex-direction:column;padding-top:var(--safe-t);animation:fade .15s}
@@ -184,7 +184,7 @@ table.mini{width:100%;border-collapse:collapse;font-size:14px} table.mini td{pad
 .addgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
 .addopt{border:0;border-radius:18px;padding:16px 12px;background:var(--card);box-shadow:var(--shadow);display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;font-weight:700;font-size:15px}
 .addopt i{font-style:normal;font-size:30px}.addopt small{font-weight:500;color:var(--muted);font-size:12px}
-.dropzone{position:fixed;inset:0;z-index:90;background:rgba(15,118,110,.85);color:#fff;display:grid;place-items:center;font-size:22px;font-weight:800;pointer-events:none}
+.dropzone{position:fixed;inset:0;z-index:90;background:rgba(34,197,94,.85);color:#fff;display:grid;place-items:center;font-size:22px;font-weight:800;pointer-events:none}
 
 /* ---- Dark “fintech” theme ---- */
 h1{font-size:30px;font-weight:700;letter-spacing:-.6px}
@@ -215,7 +215,7 @@ a{color:var(--pri)}
 .b-ok{background:var(--pri-soft);color:var(--pri)} .b-old{background:var(--card2);color:var(--muted)}
 .list .folder{border-radius:18px;background:var(--card)}
 .field input,.field select,.field textarea{background:var(--card);border-color:var(--line)}
-.sheet{background:#0c0c0f;border-top:1px solid var(--line)} html.light .sheet{background:var(--bg)}
+.sheet{background:#0B0A0C;border-top:1px solid var(--line)} html.light .sheet{background:var(--bg)}
 .sheet-bg{background:rgba(0,0,0,.6)}
 .grab{background:#3a3a42}
 .preview{background:var(--card)}
@@ -229,7 +229,7 @@ a{color:var(--pri)}
 .toast{background:var(--ink);color:var(--bg)}
 .bagbar{background:var(--card2);border:1px solid var(--line);bottom:calc(92px + var(--safe-b))}
 .note{color:var(--ink)}
-.lock{background:#000}
+.lock{background:#050406}
 .av{box-shadow:none}
 .person .av{width:64px;height:64px;border-radius:20px;font-size:21px}
 .person span{color:var(--ink);opacity:.85;margin-top:2px}
@@ -277,7 +277,7 @@ nav.tabs a.ask.on{background:var(--ink);color:var(--bg)}
 .pill{border:0;background:var(--card);color:var(--ink);border-radius:999px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer}
 h2 .pill{font-size:13px}
 .readbar{position:fixed;left:12px;right:12px;bottom:calc(84px + var(--safe-b));max-width:420px;margin:0 auto;background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:7px 8px 7px 8px;display:flex;align-items:center;gap:10px;z-index:29;box-shadow:0 12px 30px rgba(0,0,0,.45);animation:up .2s;font-size:14px}
-.rb-ring{width:38px;height:38px;border-radius:50%;flex:none;display:grid;place-items:center;background:conic-gradient(#8b7bff calc(var(--p)*1%),var(--line) 0)}
+.rb-ring{width:38px;height:38px;border-radius:50%;flex:none;display:grid;place-items:center;background:conic-gradient(#22C55E calc(var(--p)*1%),var(--line) 0)}
 .rb-ring span{width:30px;height:30px;border-radius:50%;background:var(--card2);display:grid;place-items:center;font-size:15px}
 .readbar.mini{left:auto;right:14px;width:auto;padding:5px;margin:0;bottom:calc(88px + var(--safe-b))}
 .readbar.mini>:not(.rb-ring){display:none}
@@ -293,7 +293,7 @@ nav.tabs .brand,nav.tabs .kbd{display:none}
   #app{min-width:0;overflow-x:clip}
   .vcard{width:300px;max-width:80%}
   #app{max-width:1180px;padding:8px 40px 60px}
-  nav.tabs{left:0;top:0;bottom:0;right:auto;transform:none;width:240px;height:100dvh;border-radius:0;border:0;border-right:1px solid var(--line);background:#0b0b0d;flex-direction:column;justify-content:flex-start;align-items:stretch;padding:22px 14px;gap:4px;box-shadow:none}
+  nav.tabs{left:0;top:0;bottom:0;right:auto;transform:none;width:240px;height:100dvh;border-radius:0;border:0;border-right:1px solid var(--line);background:#0B0A0C;flex-direction:column;justify-content:flex-start;align-items:stretch;padding:22px 14px;gap:4px;box-shadow:none}
   html.light nav.tabs{background:#fff}
   nav.tabs .brand{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:700;padding:4px 10px 22px;letter-spacing:-.3px;color:var(--ink)}
   nav.tabs .brand .logo{width:34px;height:34px;font-size:16px;color:#fff}
@@ -328,9 +328,9 @@ nav.tabs .brand,nav.tabs .kbd{display:none}
 }
 @media (min-width: 1300px){ .grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))} }
 .splash{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;background:var(--bg);z-index:5}
-.splash img{width:112px;height:112px;border-radius:26px;box-shadow:0 18px 50px rgba(123,92,255,.35)}
+.splash img{width:112px;height:112px;border-radius:26px;box-shadow:0 18px 50px rgba(34,197,94,.35)}
 .splash .spin{border-color:var(--card2);border-top-color:var(--ink)}
-.hero .logo{background:url(icons/icon-192.png?v=2) center/cover;color:transparent;border-radius:24px}
+.hero .logo{background:url(icons/icon-192.png?v=3) center/cover;color:transparent;border-radius:24px}
 a.btn{text-decoration:none}
 .ksec{font-size:13px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:16px 4px 6px}
 .kgroup{background:var(--card);border-radius:18px;overflow:hidden}
@@ -389,7 +389,7 @@ input.masked{-webkit-text-security:disc;text-security:disc}
 </style>
 </head>
 <body>
-<div id="app"><div class="splash"><img src="icons/icon-192.png?v=2" alt="Vaulty"><div class="spin"></div></div></div>
+<div id="app"><div class="splash"><img src="icons/icon-192.png?v=3" alt="Vaulty"><div class="spin"></div></div></div>
 <script>try{if(localStorage.getItem("vaulty.theme")==='"light"')document.documentElement.classList.add("light")}catch(e){}</script>
 <nav class="tabs" id="tabs" hidden>
   <div class="brand"><div class="logo">V</div>Vaulty</div>

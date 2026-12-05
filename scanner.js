@@ -208,8 +208,8 @@ export function openScanner() {
       const R = Math.max(cv.width, cv.height) / 28;
       const draw = () => {
         const q = p.quad;
-        svg.innerHTML = `<polygon points="${q.map((c) => c.join(',')).join(' ')}" fill="rgba(20,184,166,.18)" stroke="#14b8a6" stroke-width="${R / 4}"/>` +
-          q.map((c, i) => `<circle data-c="${i}" cx="${c[0]}" cy="${c[1]}" r="${R}" fill="rgba(255,255,255,.85)" stroke="#0f766e" stroke-width="${R / 4}"/>`).join('');
+        svg.innerHTML = `<polygon points="${q.map((c) => c.join(',')).join(' ')}" fill="rgba(34,197,94,.18)" stroke="#22C55E" stroke-width="${R / 4}"/>` +
+          q.map((c, i) => `<circle data-c="${i}" cx="${c[0]}" cy="${c[1]}" r="${R}" fill="rgba(255,255,255,.85)" stroke="#16A34A" stroke-width="${R / 4}"/>`).join('');
       };
       draw();
       let drag = -1;

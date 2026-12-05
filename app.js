@@ -26,7 +26,7 @@ const docIcon = (d) => CAT[d.category]?.icon || '📄';
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(n || '');
 const isPdf = (n) => /\.pdf$/i.test(n || '');
 
-const APP_BUILD = 62;
+const APP_BUILD = 63;
 let vault = null;           // { version, people, docs, deleted, settings }
 let saving = null;
 const state = { browseMode: LS.get('browseMode', 'people'), showOld: false, chat: [], photo: null };
@@ -1964,7 +1964,7 @@ route('photo', async () => {
     PH.renderPhoto(st.proc, st.preset, st.bg, st.adj, canvas);
     const g = $('#guide'), H = st.preset.h, hp = st.preset.head * st.adj.headScale;
     const top = (1 - hp) * 0.42 * 100;
-    g.innerHTML = st.guide === false ? '' : `<ellipse cx="50" cy="${top + hp * 50}" rx="${hp * 50 * 0.68 * H / st.preset.w}" ry="${hp * 50}" fill="none" stroke="#14b8a6" stroke-width="0.6" stroke-dasharray="2 1.5" vector-effect="non-scaling-stroke"/>`;
+    g.innerHTML = st.guide === false ? '' : `<ellipse cx="50" cy="${top + hp * 50}" rx="${hp * 50 * 0.68 * H / st.preset.w}" ry="${hp * 50}" fill="none" stroke="#22C55E" stroke-width="0.6" stroke-dasharray="2 1.5" vector-effect="non-scaling-stroke"/>`;
     $('#pinfo').textContent = `${st.preset.w}×${st.preset.h} px${st.preset.print ? ` · ${st.preset.print[0]}×${st.preset.print[1]} mm` : ''}${st.preset.maxKB ? ` · JPG under ${st.preset.maxKB} KB` : ''}${st.proc.face.guessed ? ' · face not detected – adjust with sliders' : ''}`;
   };
   draw();
@@ -2324,7 +2324,7 @@ route('more', async (sub) => {
   const meInfo = LS.get('me') || {};
   const root = LS.get('root') || {};
   app.innerHTML = `<div class="top"><h1 class="grow">More</h1></div>
-   <div class="card row">${avatar({ name: meInfo.displayName, color: '#0f766e' })}<div class="grow"><b>${esc(meInfo.displayName || '')}</b><div class="small muted">${esc(meInfo.mail || meInfo.userPrincipalName || '')} · ${mode() === 'member' ? 'Family member' : 'Vault owner'}</div></div></div>
+   <div class="card row">${avatar({ name: meInfo.displayName, color: '#16A34A' })}<div class="grow"><b>${esc(meInfo.displayName || '')}</b><div class="small muted">${esc(meInfo.mail || meInfo.userPrincipalName || '')} · ${mode() === 'member' ? 'Family member' : 'Vault owner'}</div></div></div>
    <h2>Vault</h2><div class="list">
      <button class="folder" onclick="location.hash='#/import'"><span style="font-size:24px">📥</span><div class="grow"><b>Import documents</b><div class="small muted">From OneDrive or a folder on this computer – add more any time; nothing is copied twice</div></div>›</button>
      <button class="folder" onclick="location.hash='#/reminders'"><span style="font-size:24px">🔔</span><div class="grow"><b>Reminders</b><div class="small muted">Expiries, taxes, bills – add to calendar</div></div>›</button>
@@ -2458,7 +2458,7 @@ async function hash(s) { return Array.from(new Uint8Array(await crypto.subtle.di
 function pinPad(title, onDone) {
   const el = document.createElement('div'); el.className = 'lock';
   let v = '';
-  el.innerHTML = `<div class="logo" style="background:#fff;color:#0f766e">V</div><b style="font-size:19px">${esc(title)}</b><div class="dots">${'<i></i>'.repeat(4)}</div>
+  el.innerHTML = `<div class="logo" style="background:#fff;color:#16A34A">V</div><b style="font-size:19px">${esc(title)}</b><div class="dots">${'<i></i>'.repeat(4)}</div>
    <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, '⌫'].map((k) => `<button ${k === '' ? 'style="visibility:hidden"' : ''} data-k="${k}">${k}</button>`).join('')}</div>`;
   const dots = () => el.querySelectorAll('.dots i').forEach((d, i) => d.classList.toggle('f', i < v.length));
   el.querySelectorAll('[data-k]').forEach((b) => (b.onclick = async () => {
